@@ -1,3 +1,10 @@
+
+> [!NOTE]
+> Since Lunar Client finally added support for custom mods on 1.8.9, this project might be getting less updates.
+> If you used this app just for this client and version, you might want to consider switching to https://github.com/naczo5/Account-Switcher-with-Cookies.
+> Feel free to fork this repo and update it for your client and usecase otherwise.
+
+
 # Lunar Cookie Account Switcher
 
 ![Release](https://img.shields.io/github/v/release/naczo5/lunar-cookies?style=flat-square&label=release)
