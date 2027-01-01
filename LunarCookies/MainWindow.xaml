@@ -153,7 +153,7 @@
               <Button Grid.Column="3" Content="Add cracked" Style="{StaticResource CardButtonStyle}"
                       IsEnabled="{Binding IsNotBusy}" Click="AddCracked_Click"/>
             </Grid>
-            <Grid ColumnSpacing="8" IsEnabled="{Binding IsNotBusy}">
+            <Grid ColumnSpacing="8">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -161,12 +161,13 @@
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
               <TextBox x:Name="AccountSearch" PlaceholderText="Search by name, UUID or source"
-                       AutomationProperties.Name="Search accounts" TextChanged="AccountSearch_TextChanged"/>
+                       AutomationProperties.Name="Search accounts" IsEnabled="{Binding IsNotBusy}"
+                       TextChanged="AccountSearch_TextChanged"/>
               <TextBlock Grid.Column="1" Text="{Binding SelectionSummary}" VerticalAlignment="Center"
                          Foreground="{ThemeResource SecondaryTextBrush}" Margin="6,0"/>
-              <Button Grid.Column="2" Content="Select all" Click="SelectAllAccounts_Click"
+              <Button Grid.Column="2" Content="Select all" IsEnabled="{Binding IsNotBusy}" Click="SelectAllAccounts_Click"
                       ToolTipService.ToolTip="Select all matching accounts. Use Ctrl or Shift to select individual cards."/>
-              <Button Grid.Column="3" Content="Clear selection" Click="ClearAccountSelection_Click"/>
+              <Button Grid.Column="3" Content="Clear selection" IsEnabled="{Binding IsNotBusy}" Click="ClearAccountSelection_Click"/>
             </Grid>
           </StackPanel>
 
