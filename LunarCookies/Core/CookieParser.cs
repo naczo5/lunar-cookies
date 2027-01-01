@@ -102,10 +102,16 @@ public static class CookieParser
         string trimmed = NormalizeInput(text).Trim();
         if (trimmed.Contains('\t') && LooksLikeNetscape(trimmed))
             return FromNetscape(trimmed);
-        if (LooksLikeCookieHeader(trimmed))
-            return FromCookieHeader(trimmed);
+        if (TryExtractMcTokenJson(trimmed, out string? jsonToken) && !string.IsNullOrWhiteSpace(jsonToken))
+        {
+            return jsonToken.StartsWith("eyJ", StringComparison.Ordinal)
+                ? FromMca(jsonToken)
+                : new ParsedCookies(new Dictionary<string, CookieEntry>(), jsonToken);
+        }
         if (LooksLikeLocalts(trimmed))
             return FromLocalts(trimmed);
+        if (LooksLikeCookieHeader(trimmed))
+            return FromCookieHeader(trimmed);
         if (TryExtractMcaToken(trimmed, out string? mca) && !string.IsNullOrWhiteSpace(mca))
             return FromMca(mca);
         if (trimmed.Contains('\t'))
@@ -113,6 +119,24 @@ public static class CookieParser
 
         throw new CookieAuthException(
             "Unrecognized cookie format. Use a Netscape cookie file, semicolon-separated cookie header, Localts token file, or Minecraft access-token (eyJ...) file.");
+    }
+
+    private static bool TryExtractMcTokenJson(string text, out string? token)
+    {
+        token = null;
+        if (!text.Contains("mcToken", StringComparison.Ordinal))
+            return false;
+        var match = System.Text.RegularExpressions.Regex.Match(
+            text, "\"mcToken\"\\s*:\\s*\"([^\"]+)\"");
+        if (!match.Success)
+            return false;
+        string value = StripTokenPrefix(match.Groups[1].Value);
+        if (value.StartsWith("eyJ", StringComparison.Ordinal) || LooksLikeLocaltsRefreshToken(value))
+        {
+            token = value;
+            return true;
+        }
+        return false;
     }
 
     private static string NormalizePath(string path)
@@ -249,12 +273,22 @@ public static class CookieParser
                 continue;
             if (t.Contains("Localts", StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (LooksLikeLocaltsRefreshToken(t))
+            string candidate = StripTokenPrefix(t);
+            if (LooksLikeLocaltsRefreshToken(candidate))
                 return true;
-            if (t.Contains('\t') || t.Contains('='))
+            if (t.Contains('\t'))
+                continue;
+            if (t.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
                 continue;
             int sep = t.IndexOf(':');
-            if (sep > 0 && LooksLikeLocaltsRefreshToken(t[(sep + 1)..].Trim()))
+            if (sep > 0 && LooksLikeLocaltsRefreshToken(StripTokenPrefix(t[(sep + 1)..].Trim())))
+                return true;
+            int lastSep = t.LastIndexOf(':');
+            if (lastSep > sep && lastSep < t.Length - 1
+                && LooksLikeLocaltsRefreshToken(StripTokenPrefix(t[(lastSep + 1)..].Trim())))
+                return true;
+            int eq = t.IndexOf('=');
+            if (eq > 0 && LooksLikeLocaltsRefreshToken(StripTokenPrefix(t[(eq + 1)..].Trim())))
                 return true;
         }
         return false;
@@ -264,7 +298,7 @@ public static class CookieParser
     {
         string? token = ExtractLocaltsToken(text);
         if (string.IsNullOrWhiteSpace(token))
-            throw new CookieAuthException("Localts input is missing a valid MSA session token (M.C... or username:M.C...).");
+            throw new CookieAuthException("Localts input is missing a valid MSA session token (M.C..., M...., 0.... or username:token).");
         return new ParsedCookies(new Dictionary<string, CookieEntry>(), token);
     }
 
@@ -275,11 +309,20 @@ public static class CookieParser
             string t = line.Trim();
             if (string.IsNullOrEmpty(t) || t.StartsWith('#') || t.Contains("Localts", StringComparison.OrdinalIgnoreCase))
                 continue;
+            if (t.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
+                continue;
 
             int sep = t.IndexOf(':');
             if (sep > 0)
             {
-                string value = t[(sep + 1)..].Trim();
+                string value = StripTokenPrefix(t[(sep + 1)..].Trim());
+                if (LooksLikeLocaltsRefreshToken(value))
+                    return value;
+            }
+            int lastSep = t.LastIndexOf(':');
+            if (lastSep > sep && lastSep < t.Length - 1)
+            {
+                string value = StripTokenPrefix(t[(lastSep + 1)..].Trim());
                 if (LooksLikeLocaltsRefreshToken(value))
                     return value;
             }
@@ -287,13 +330,17 @@ public static class CookieParser
             int eq = t.IndexOf('=');
             if (eq > 0)
             {
-                string value = t[(eq + 1)..].Trim();
+                string value = StripTokenPrefix(t[(eq + 1)..].Trim());
                 if (LooksLikeLocaltsRefreshToken(value))
                     return value;
             }
+
+            string wholeLine = StripTokenPrefix(t);
+            if (LooksLikeLocaltsRefreshToken(wholeLine))
+                return wholeLine;
         }
 
-        int mc = text.IndexOf(MsaTokenPrefix, StringComparison.Ordinal);
+        int mc = IndexOfTokenPrefix(text);
         if (mc < 0)
             return null;
 
@@ -305,11 +352,43 @@ public static class CookieParser
                 break;
             end++;
         }
-        return text[mc..end];
+        string token = StripTokenPrefix(text[mc..end].Trim());
+        return LooksLikeLocaltsRefreshToken(token) ? token : null;
     }
 
-    private static bool LooksLikeLocaltsRefreshToken(string value) =>
-        value.StartsWith(MsaTokenPrefix, StringComparison.Ordinal);
+    private static int IndexOfTokenPrefix(string value)
+    {
+        int mc = value.IndexOf(MsaTokenPrefix, StringComparison.Ordinal);
+        if (mc >= 0)
+            return mc;
+        int m = value.IndexOf("M.", StringComparison.Ordinal);
+        if (m >= 0)
+            return m;
+        return value.IndexOf("0.", StringComparison.Ordinal);
+    }
+
+    private static string StripTokenPrefix(string value)
+    {
+        string next = value.Trim();
+        if (next.Length >= 2 && next[0] == '"' && next[^1] == '"')
+            next = next[1..^1].Trim();
+        if (next.StartsWith("MCToken ", StringComparison.OrdinalIgnoreCase))
+            next = next["MCToken ".Length..].Trim();
+        if (next.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            next = next["Bearer ".Length..].Trim();
+        if (next.Length >= 2 && next[0] == '"' && next[^1] == '"')
+            next = next[1..^1].Trim();
+        return next;
+    }
+
+    private static bool LooksLikeLocaltsRefreshToken(string value)
+    {
+        if (value.StartsWith(MsaTokenPrefix, StringComparison.Ordinal))
+            return true;
+        if (value.StartsWith("M.", StringComparison.Ordinal) || value.StartsWith("0.", StringComparison.Ordinal))
+            return value.Length > 40;
+        return false;
+    }
 
     private static ParsedCookies FromMca(string token) =>
         new(new Dictionary<string, CookieEntry>(), null, token.Trim().Trim('"', '\''));

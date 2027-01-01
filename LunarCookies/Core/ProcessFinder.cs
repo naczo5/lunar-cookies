@@ -4,8 +4,7 @@ namespace LunarCookies.Core;
 
 /// <summary>
 /// Finds a Minecraft JVM without ever falling back to an unrelated Java window.
-/// Client and loader names deliberately do not affect compatibility: Forge,
-/// Fabric, Lunar and vanilla all eventually present a Minecraft game window.
+/// Check the JVM executable and Minecraft window title or installation path separately.
 /// </summary>
 public static class ProcessFinder
 {
@@ -44,8 +43,7 @@ public static class ProcessFinder
     {
         try
         {
-            return p.ProcessName.Equals("javaw", StringComparison.OrdinalIgnoreCase)
-                || p.ProcessName.Equals("java", StringComparison.OrdinalIgnoreCase);
+            return IsJavaExecutable(p.ProcessName);
         }
         catch
         {
@@ -53,17 +51,30 @@ public static class ProcessFinder
         }
     }
 
+    // OneLauncher uses the legacygl copies on older Intel GPUs. Keep the
+    // normal Minecraft title/path checks and exclude the native launcher.
+    internal static bool IsJavaExecutable(string name) =>
+        name.Equals("javaw", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("java", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("javaw-legacygl", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("java-legacygl", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsGameTitle(string title)
+    {
+        if (StrongTitleKeywords.Any(keyword => title.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        // PolyPlus omits the Minecraft suffix when the game version is unavailable.
+        const string prefix = "OneClient ";
+        return title.Equals("OneClient", StringComparison.OrdinalIgnoreCase)
+            || (title.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && Version.TryParse(title.AsSpan(prefix.Length), out _));
+    }
+
     private static int Score(Process p)
     {
         int score = 0;
-        string title = "";
-        try { title = p.MainWindowTitle ?? ""; } catch { /* process may exit */ }
-
-        foreach (string keyword in StrongTitleKeywords)
-        {
-            if (title.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                score += 100;
-        }
+        try { if (IsGameTitle(p.MainWindowTitle)) score += 100; } catch { /* process may exit */ }
 
         try
         {

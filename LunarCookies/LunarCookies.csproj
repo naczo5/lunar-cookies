@@ -32,6 +32,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="MicrosoftClientId" Value="$(LUNARCOOKIES_MICROSOFT_CLIENT_ID)"
+                      Condition="'$(LUNARCOOKIES_MICROSOFT_CLIENT_ID)' != ''" />
+    <PackageReference Include="Microsoft.Identity.Client" Version="4.94.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
   </ItemGroup>
 

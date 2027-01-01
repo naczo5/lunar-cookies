@@ -326,7 +326,7 @@ public static class CookieAuth
         return new MinecraftProfile(name, uuid, mca);
     }
 
-    private static async Task<MinecraftProfile> ProfileFromMsaAsync(string msa, string ticketPrefix, CancellationToken ct)
+    internal static async Task<MinecraftProfile> ProfileFromMsaAsync(string msa, string ticketPrefix, CancellationToken ct)
     {
         string mca = await MsaToMcaAsync(msa, ticketPrefix, ct).ConfigureAwait(false);
         return await ProfileFromMcaAsync(mca, ct).ConfigureAwait(false);

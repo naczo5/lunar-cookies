@@ -6,8 +6,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Dependency-free ABI smoke test for the legacy and modern session constructor
- * shapes. Run with assertions enabled after compiling beside SessionSwitcher.
+ * Dependency-free ABI and menu tests for switch, restore and server join.
+ * Compile with SessionSwitcher and the test-only PolyPlus lobby fixture.
  */
 public final class SessionSwitcherCompatibilityTest {
     public static final class LegacySession {
@@ -48,6 +48,7 @@ public final class SessionSwitcherCompatibilityTest {
         }
 
         public String getName() { return name; }
+        public UUID getProfileId() { return uuid; }
         public String getAccessToken() { return token; }
     }
 
@@ -170,7 +171,141 @@ public final class SessionSwitcherCompatibilityTest {
         require(!missingClient.startsWith("error:invalid_address"),
                 "uninitialized client is not reported as a bad address");
 
+        testOneClient(compactUuid);
         System.out.println("SessionSwitcher compatibility tests passed.");
+    }
+
+    public static class MockScreen {}
+
+    public static final class OrnitheSession {
+        private final String username, id, access;
+
+        public OrnitheSession(String name, String uuid, String token, String type) {
+            username = name;
+            id = uuid;
+            access = token;
+        }
+
+        public String m_46001946() { return username; }
+        public String m_27174212() { return id; }
+        public String m_50076801() { return access; }
+    }
+
+    public static final class OrnitheMinecraft {
+        static final OrnitheMinecraft INSTANCE = new OrnitheMinecraft();
+        private final OrnitheSession f_69329575 = new OrnitheSession("Original", "original-id", "0", "mojang");
+        private Object f_28396371;
+        private Object f_26407825;
+        private MockScreen f_70816363 = new MockScreen();
+        int scheduled;
+
+        public void m_78135006(Runnable action) { scheduled++; action.run(); }
+        public void m_52715402(MockScreen screen) { f_70816363 = screen; }
+    }
+
+    public static final class OrnitheConnectScreen extends MockScreen {
+        final MockScreen parent;
+
+        public OrnitheConnectScreen(MockScreen parent, OrnitheMinecraft mc, String host, int port) {
+            this.parent = parent;
+        }
+    }
+
+    public static final class ModernGui {
+        final MockScreen menu = new org.polyfrost.polyplus.client.gui.PolyPlusLobbyScreen();
+        public MockScreen screen() { return menu; }
+    }
+
+    public static final class ModernMinecraft {
+        static final ModernMinecraft INSTANCE = new ModernMinecraft();
+        private final ModernSession user = new ModernSession("Original", UUID.randomUUID(), "0",
+                Optional.empty(), Optional.empty());
+        public final ModernGui gui = new ModernGui();
+        Object level, player;
+        boolean renderingLobby;
+        boolean joining;
+        Runnable rejected;
+
+        public void execute(Runnable action) {
+            if (renderingLobby) {
+                level = player = null; // PolyPlus restores the previous state between frames.
+                renderingLobby = false;
+            }
+            if (joining) {
+                level = new Object();
+                joining = false;
+            }
+            if (rejected != null) {
+                rejected = action;
+                throw new IllegalStateException("scheduler unavailable");
+            }
+            action.run();
+        }
+    }
+
+    public static final class ServerAddress {
+        final String value;
+        private ServerAddress(String value, int port, Object properties) { this.value = value; }
+        public static ServerAddress parseString(String value) { return new ServerAddress(value, 0, null); }
+    }
+
+    public static final class ServerData {
+        enum Type { OTHER }
+        public ServerData(String name, String address, Type type) {}
+    }
+
+    public static final class ModernConnectScreen {
+        static MockScreen parent;
+        static String address;
+        public static void startConnecting(MockScreen screen, ModernMinecraft mc, ServerAddress server,
+                                           ServerData data, boolean quickPlay, Object transfer) {
+            parent = screen;
+            address = server.value;
+        }
+    }
+
+    private static void testOneClient(String id) {
+        OrnitheMinecraft legacy = OrnitheMinecraft.INSTANCE;
+        SessionSwitcher.hint(OrnitheMinecraft.class.getName(), null);
+        SessionSwitcher.hintConnect(OrnitheConnectScreen.class.getName(), null, null);
+        require("ok".equals(SessionSwitcher.init()), "Ornithe init");
+        require(SessionSwitcher.getSessionInfo().startsWith("ok|Original|original-id|false|"), "Ornithe getters");
+        legacy.f_28396371 = new Object();
+        require("error:in_world".equals(SessionSwitcher.setSession("Test", id, "0")), "Ornithe player guard");
+        legacy.f_28396371 = null;
+        legacy.f_26407825 = new Object();
+        require("error:in_world".equals(SessionSwitcher.restoreSession()), "Ornithe world guard");
+        legacy.f_26407825 = null;
+        require("ok:Test".equals(SessionSwitcher.setSession("Test", id, "0")), "Ornithe switch");
+        require(legacy.scheduled == 1, "Ornithe scheduler");
+        require("ok:Original".equals(SessionSwitcher.restoreSession()), "Ornithe restore");
+        MockScreen menu = legacy.f_70816363;
+        require(SessionSwitcher.joinServer("example.invalid", 25565).startsWith("ok:"), "Ornithe join");
+        require(((OrnitheConnectScreen) legacy.f_70816363).parent == menu, "Ornithe return screen");
+
+        ModernMinecraft modern = ModernMinecraft.INSTANCE;
+        SessionSwitcher.hint(ModernMinecraft.class.getName(), null);
+        SessionSwitcher.hintConnect(ModernConnectScreen.class.getName(), null, null);
+        require("ok".equals(SessionSwitcher.init()), "26.x init");
+        modern.player = modern.level = new Object();
+        require("error:in_world".equals(SessionSwitcher.setSession("Test", id, "0")), "real world in lobby");
+        modern.renderingLobby = true;
+        require(SessionSwitcher.getSessionInfo().contains("|false|true|"), "lobby render is temporary");
+        modern.joining = true;
+        require("error:in_world".equals(SessionSwitcher.setSession("Test", id, "0")), "world opened before task");
+        modern.level = null;
+        require("ok:Test".equals(SessionSwitcher.setSession("Test", id, "0")), "26.x switch");
+        require(SessionSwitcher.getSessionInfo().startsWith("ok|Test|12345678-1234-5678-1234-567812345678|"),
+                "26.x profile ID");
+        require("ok:Original".equals(SessionSwitcher.restoreSession()), "26.x restore");
+        require(SessionSwitcher.joinServer("example.invalid", 25566).startsWith("ok:"), "26.4.1 join");
+        require(ModernConnectScreen.parent == modern.gui.menu, "26.x gui.screen() return screen");
+        require("example.invalid:25566".equals(ModernConnectScreen.address), "26.4.1 address parser");
+        modern.rejected = () -> {};
+        require("error:game_thread_timeout".equals(SessionSwitcher.setSession("Late", id, "0")),
+                "failed scheduler blocks mutation");
+        modern.rejected.run();
+        require(SessionSwitcher.getSessionInfo().startsWith("ok|Original|"), "cancelled task cannot run later");
     }
 
     private static void require(boolean condition, String label) {

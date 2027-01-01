@@ -22,7 +22,7 @@ jobs:
           distribution: temurin
           java-version: "8"
 
-      - name: Run parser tests
+      - name: Run .NET tests
         run: dotnet run --project LunarCookies.Tests/LunarCookies.Tests.csproj --configuration Release
 
       - name: Build Windows application
@@ -32,5 +32,13 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force JavaHelper/out | Out-Null
-          javac -source 1.8 -target 1.8 -d JavaHelper/out JavaHelper/SessionSwitcher.java JavaHelper/SessionSwitcherCompatibilityTest.java
+          javac -source 1.8 -target 1.8 -d JavaHelper/out JavaHelper/SessionSwitcher.java JavaHelper/SessionSwitcherCompatibilityTest.java JavaHelper/test/PolyPlusLobbyScreen.java
           java -cp JavaHelper/out com.lunarcookies.SessionSwitcherCompatibilityTest
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Run the Java 8 helper on the Minecraft 26.x runtime
+        run: java -cp JavaHelper/out com.lunarcookies.SessionSwitcherCompatibilityTest

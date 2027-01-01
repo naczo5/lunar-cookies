@@ -9,6 +9,8 @@ public sealed class AppSettings
     public bool ExitWhenMinecraftCloses { get; set; } = true;
     public bool PopulateLunarAccountManager { get; set; }
     public bool AutoUnlockCosmetics { get; set; }
+    public string LocaltsApiKey { get; set; } = "";
+    public string RaveAltsApiKey { get; set; } = "";
 }
 
 public sealed class AppSettingsStore

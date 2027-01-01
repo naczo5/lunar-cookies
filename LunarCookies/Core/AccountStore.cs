@@ -11,7 +11,7 @@ public sealed class StoredAccount
     public string Uuid { get; set; } = "";
     public string AccessToken { get; set; } = "";
     public string RefreshToken { get; set; } = "";
-    public string Source { get; set; } = "unknown"; // localts | cookie | token | offline
+    public string Source { get; set; } = "unknown";
     public DateTimeOffset AddedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastUsedAt { get; set; }
 
@@ -22,10 +22,31 @@ public sealed class StoredAccount
     public bool IsOffline => string.Equals(Source, OfflineAccount.SourceName, StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
-    public string DisplayLabel => IsOffline ? $"{Name}  (cracked)"
-        : HasRefresh ? $"{Name}  (Localts)"
-        : string.Equals(Source, "token", StringComparison.OrdinalIgnoreCase) ? $"{Name}  (token)"
-        : $"{Name}  (cookie)";
+    public bool NeedsSignIn => !IsOffline && !HasRefresh && string.IsNullOrWhiteSpace(AccessToken);
+
+    [JsonIgnore]
+    public string SourceLabel => IsOffline ? "Cracked" : NeedsSignIn ? "Profile only" : Source switch
+    {
+        "microsoft" => "Microsoft",
+        "token" => "Token",
+        "localts" => "Localts",
+        "cookie" => "Cookie",
+        _ => HasRefresh ? "Localts" : "Online"
+    };
+
+    [JsonIgnore]
+    public string DisplayLabel => $"{Name} ({SourceLabel}) · {Uuid[..Math.Min(Uuid.Length, 8)]}";
+
+    public bool Matches(string query)
+    {
+        string term = query.Trim();
+        return Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || SourceLabel.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || Source.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || Uuid.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || (term.Replace("-", "") is { Length: > 0 } id
+                && Uuid.Replace("-", "").Contains(id, StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 public sealed class AccountStore
@@ -38,12 +59,13 @@ public sealed class AccountStore
 
     private readonly string _path;
     private readonly List<StoredAccount> _accounts = new();
+    private bool _loadFailed;
 
-    public AccountStore()
+    public AccountStore() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LunarCookies")) {}
+
+    internal AccountStore(string dir)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "LunarCookies");
         Directory.CreateDirectory(dir);
         _path = Path.Combine(dir, "accounts.json");
         Load();
@@ -54,6 +76,7 @@ public sealed class AccountStore
     public void Load()
     {
         _accounts.Clear();
+        _loadFailed = false;
         if (!File.Exists(_path))
             return;
 
@@ -61,48 +84,50 @@ public sealed class AccountStore
         {
             string json = File.ReadAllText(_path);
             var list = JsonSerializer.Deserialize<List<StoredAccount>>(json, JsonOptions);
-            if (list != null)
-                _accounts.AddRange(list);
+            if (list == null || list.Any(a => a == null || string.IsNullOrWhiteSpace(a.Id)
+                    || a.Name == null || a.Uuid == null || a.Source == null)
+                || list.Select(a => a.Id).Distinct().Count() != list.Count)
+                throw new InvalidDataException("Invalid or duplicate account entries.");
+            _accounts.AddRange(list);
         }
         catch
         {
-            // Corrupt store — start empty; user can re-import.
+            _loadFailed = true;
         }
     }
 
     public void Save()
     {
-        string json = JsonSerializer.Serialize(_accounts, JsonOptions);
-        File.WriteAllText(_path, json);
+        Write(_accounts);
     }
 
     public StoredAccount Upsert(MinecraftProfile profile, string source)
     {
-        // Offline entries are matched by UUID only so a cracked username can
-        // never overwrite a saved Microsoft/cookie account with the same name.
         bool offline = string.Equals(source, OfflineAccount.SourceName, StringComparison.OrdinalIgnoreCase);
-        var existing = _accounts.FirstOrDefault(a =>
-            SameUuid(a.Uuid, profile.Uuid)
-            || (!offline && string.Equals(a.Name, profile.Name, StringComparison.OrdinalIgnoreCase)));
+        int index = _accounts.FindIndex(a => a.IsOffline == offline && SameUuid(a.Uuid, profile.Uuid));
+        var existing = index < 0 ? null : _accounts[index];
 
-        if (existing == null)
+        // Preserve the login method only for reimports of the same identity.
+        bool preserve = existing?.HasRefresh == true && source != "microsoft"
+            && string.IsNullOrWhiteSpace(profile.RefreshToken);
+        var updated = new StoredAccount
         {
-            existing = new StoredAccount();
-            _accounts.Add(existing);
-        }
-
-        existing.Name = profile.Name;
-        existing.Uuid = profile.Uuid;
-        existing.AccessToken = profile.Token;
-        if (!string.IsNullOrWhiteSpace(profile.RefreshToken))
-            existing.RefreshToken = profile.RefreshToken;
-        // Don't downgrade a refresh-backed (Localts) entry to a refresh-less
-        // token/cookie source when re-importing the same account via MCA.
-        bool incomingHasRefresh = !string.IsNullOrWhiteSpace(profile.RefreshToken);
-        if (incomingHasRefresh || !existing.HasRefresh)
-            existing.Source = source;
-        Save();
-        return existing;
+            Id = existing?.Id ?? Guid.NewGuid().ToString("N"),
+            Name = profile.Name,
+            Uuid = profile.Uuid,
+            AccessToken = profile.Token,
+            RefreshToken = preserve ? existing!.RefreshToken : profile.RefreshToken,
+            Source = preserve ? existing!.Source : source,
+            AddedAt = existing?.AddedAt ?? DateTimeOffset.UtcNow,
+            LastUsedAt = existing?.LastUsedAt
+        };
+        var next = _accounts.ToList();
+        if (existing == null) next.Add(updated);
+        else next[index] = updated;
+        Write(next);
+        if (existing == null) _accounts.Add(updated);
+        else _accounts[index] = updated;
+        return updated;
     }
 
     private static bool SameUuid(string? left, string? right) =>
@@ -114,6 +139,8 @@ public sealed class AccountStore
 
     public void UpdateTokens(StoredAccount account, MinecraftProfile profile)
     {
+        if (!SameUuid(account.Uuid, profile.Uuid))
+            throw new InvalidOperationException("The signed-in profile has a different UUID. Sign in again with the correct account.");
         account.Name = profile.Name;
         account.Uuid = profile.Uuid;
         account.AccessToken = profile.Token;
@@ -123,11 +150,49 @@ public sealed class AccountStore
         Save();
     }
 
-    public bool Remove(string id)
+    private void Write(List<StoredAccount> accounts)
     {
-        int removed = _accounts.RemoveAll(a => a.Id == id);
-        if (removed > 0)
-            Save();
-        return removed > 0;
+        if (_loadFailed)
+            throw new IOException("Unable to load saved accounts. Restore the account file before making changes.");
+        string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(accounts, JsonOptions));
+            File.Move(temp, _path, overwrite: true);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    // Profile-list imports never replace an existing login or modify another profile.
+    internal int AddProfiles(IEnumerable<ProfileIdentity> profiles)
+    {
+        var known = _accounts.Select(a => (a.IsOffline, a.Uuid.Replace("-", "").ToLowerInvariant())).ToHashSet();
+        var additions = new List<StoredAccount>();
+        foreach (var profile in profiles)
+        {
+            if (!known.Add((profile.Offline, profile.Uuid))) continue;
+            additions.Add(new StoredAccount
+            {
+                Name = profile.Name,
+                Uuid = profile.Uuid,
+                Source = profile.Offline ? OfflineAccount.SourceName : "microsoft",
+                AccessToken = profile.Offline ? OfflineAccount.OfflineToken : ""
+            });
+        }
+        if (additions.Count == 0) return 0;
+        Write(_accounts.Concat(additions).ToList());
+        _accounts.AddRange(additions);
+        return additions.Count;
+    }
+
+    public bool Remove(string id) => RemoveMany(new[] { id }) > 0;
+
+    public int RemoveMany(IEnumerable<string> ids)
+    {
+        var selected = ids.ToHashSet(StringComparer.Ordinal);
+        var remaining = _accounts.Where(a => !selected.Contains(a.Id)).ToList();
+        if (remaining.Count == _accounts.Count) return 0;
+        Write(remaining);
+        return _accounts.RemoveAll(a => selected.Contains(a.Id));
     }
 }

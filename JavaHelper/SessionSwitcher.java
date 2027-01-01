@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
@@ -35,7 +35,7 @@ import java.util.Set;
  * Names are only fast paths. The final resolver validates class structure,
  * constructor shape and the current field value before it permits a write.
  * This covers legacy 1.8.9 Session, 1.21 Fabric/Yarn Session and the User
- * class used by official-name 26.1/26.2 clients. Server joins use Minecraft's
+ * class used by official-name 26.1–26.4.1 clients. Server joins use Minecraft's
  * ConnectScreen / GuiConnecting path rather than Lunar's account-gated menu.
  */
 public final class SessionSwitcher {
@@ -49,6 +49,8 @@ public final class SessionSwitcher {
     private static Field playerField;
     private static Field worldField;
     private static Field screenField;
+    private static Field guiField;
+    private static Method guiScreen;
     private static Method setScreenMethod;
     private static Method scheduleMethod;
     private static String hintedMcClass;
@@ -92,7 +94,16 @@ public final class SessionSwitcher {
             if (minecraftInstance == null) return "Minecraft instance is null";
             minecraftClass = mcClass;
             screenField = findScreenField(mcClass);
-            setScreenMethod = findSetScreenMethod(mcClass, screenField);
+            setScreenMethod = screenField == null ? null : findSetScreenMethod(mcClass, screenField);
+            // Recent official-name clients moved the screen to Minecraft.gui.screen().
+            guiField = screenField == null ? findField(mcClass, "gui") : null;
+            guiScreen = guiField == null ? null : findNoArgMethod(guiField.getType(), "screen");
+            if (guiScreen != null && looksLikeScreenClass(guiScreen.getReturnType())) {
+                guiField.setAccessible(true);
+                guiScreen.setAccessible(true);
+            } else {
+                guiScreen = null;
+            }
 
             sessionField = findNamedSessionField(mcClass);
             if (sessionField == null) {
@@ -115,12 +126,10 @@ public final class SessionSwitcher {
                 return "session/user field failed structural validation";
             }
 
-            getUsername = findValueMethod(sessionClass,
-                    new String[]{"getUsername", "getName", "func_111285_a", "method_1676", "c"},
-                    new String[]{"user", "name"});
+            getUsername = findUsernameMethod(sessionClass);
             getPlayerId = findValueMethod(sessionClass,
                     new String[]{"getPlayerID", "getUuid", "getUuidOrNull", "getProfileId",
-                            "func_148255_b", "method_44717", "b", "a"},
+                            "func_148255_b", "method_44717", "m_27174212", "b", "a"},
                     new String[]{"uuid", "profile", "player", "id"});
 
             playerField = findWorldStateField(mcClass, true);
@@ -136,7 +145,6 @@ public final class SessionSwitcher {
             }
 
             ready = true;
-            try { patchCosmetics(); } catch (Throwable ignored) {}
             return "ok";
         } catch (Throwable t) {
             ready = false;
@@ -148,7 +156,7 @@ public final class SessionSwitcher {
         String initResult = init();
         if (!ready) return "error:" + initResult;
         if (isBlank(name) || isBlank(uuid) || isBlank(token)) return "error:invalid_session_data";
-        if (isInWorld()) return "error:in_world";
+        if (inWorldBeforeScheduling()) return "error:in_world";
 
         try {
             final Object replacement = createSession(name, uuid, token);
@@ -184,7 +192,7 @@ public final class SessionSwitcher {
     public static synchronized String restoreSession() {
         String initResult = init();
         if (!ready) return "error:" + initResult;
-        if (isInWorld()) return "error:in_world";
+        if (inWorldBeforeScheduling()) return "error:in_world";
         if (launchSession == null || !sessionClass.isInstance(launchSession)) {
             return "error:no_launch_session";
         }
@@ -247,7 +255,7 @@ public final class SessionSwitcher {
         if (!ready) return "error|" + initResult + "|false|false|" + (cosmeticsPatched ? "true" : "false");
         try {
             return "ok|" + readUsername() + "|" + readUuid() + "|"
-                    + isInWorld() + "|true|" + (cosmeticsPatched ? "true" : "false");
+                    + inWorldBeforeScheduling() + "|true|" + (cosmeticsPatched ? "true" : "false");
         } catch (Throwable t) {
             return "error|" + describeThrowable(t) + "|false|false|" + (cosmeticsPatched ? "true" : "false");
         }
@@ -281,30 +289,35 @@ public final class SessionSwitcher {
         }
     }
 
+    private static boolean inWorldBeforeScheduling() {
+        if (!isInWorld()) return false;
+        // PolyPlus temporarily installs a display world and player during render.
+        // Re-read between frames. A real world or a failed check still blocks.
+        Object screen = currentScreen();
+        if (scheduleMethod == null || screen == null
+                || !"org.polyfrost.polyplus.client.gui.PolyPlusLobbyScreen".equals(screen.getClass().getName())) {
+            return true;
+        }
+        final boolean[] occupied = {true};
+        return !runOnGameThread(() -> occupied[0] = isInWorld()) || occupied[0];
+    }
+
     private static boolean runOnGameThread(Runnable action) {
         if (scheduleMethod == null) {
-            // Legacy/custom clients without an exposed scheduler are only
-            // mutated at the main menu, where this direct write is quiescent.
             action.run();
             return true;
         }
 
-        final CountDownLatch done = new CountDownLatch(1);
-        Runnable wrapped = () -> {
-            try { action.run(); }
-            finally { done.countDown(); }
-        };
+        // A delayed lobby task must never run twice or execute after cancellation.
+        FutureTask<Void> task = new FutureTask<Void>(action, null);
         try {
-            scheduleMethod.invoke(minecraftInstance, wrapped);
-            if (done.await(4, TimeUnit.SECONDS)) return true;
-        } catch (Throwable ignored) {}
-
-        // Fallback: If scheduling timed out or failed while outside of a world
-        // (e.g. game is at the main menu, paused, or scheduler quiescent), perform direct mutation.
-        if (!isInWorld()) {
-            action.run();
+            scheduleMethod.invoke(minecraftInstance, task);
+            task.get(4, TimeUnit.SECONDS);
             return true;
-        }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {}
+        task.cancel(false);
         return false;
     }
 
@@ -429,6 +442,8 @@ public final class SessionSwitcher {
                 hintedSessionClass,
                 "net.minecraft.client.User",
                 "net.minecraft.client.session.Session",
+                "net.minecraft.client.Session",
+                "net.minecraft.unmapped.C_87604186",
                 "net.minecraft.util.Session",
                 "net.minecraft.class_320",
                 "avm",
@@ -455,7 +470,7 @@ public final class SessionSwitcher {
     }
 
     private static Field findNamedSessionField(Class<?> owner) {
-        for (String name : new String[]{"user", "session", "field_71449_j", "ae", "field_1726", "field_1690"}) {
+        for (String name : new String[]{"user", "session", "field_71449_j", "f_69329575", "ae", "field_1726", "field_1690"}) {
             Field field = findField(owner, name);
             if (field != null && !Modifier.isStatic(field.getModifiers())
                     && looksLikeSessionClass(field.getType())) {
@@ -486,6 +501,13 @@ public final class SessionSwitcher {
         return only;
     }
 
+    // OneClient 1.8.9 uses Ornithe Calamus Gen 2 (m_*, f_* and unmapped.C_*).
+    private static Method findUsernameMethod(Class<?> type) {
+        return findValueMethod(type,
+                new String[]{"getUsername", "getName", "func_111285_a", "method_1676", "m_46001946", "c"},
+                new String[]{"user", "name"});
+    }
+
     private static boolean looksLikeSessionClass(Class<?> type) {
         if (type == null || type.isPrimitive() || type.isArray()
                 || type.getName().startsWith("java.")) return false;
@@ -499,11 +521,9 @@ public final class SessionSwitcher {
         }
         if (!constructor) return false;
 
-        Method name = findValueMethod(type,
-                new String[]{"getUsername", "getName", "func_111285_a", "method_1676", "c"},
-                new String[]{"user", "name"});
+        Method name = findUsernameMethod(type);
         Method token = findValueMethod(type,
-                new String[]{"getToken", "getAccessToken", "func_148254_d", "method_1674", "d"},
+                new String[]{"getToken", "getAccessToken", "func_148254_d", "method_1674", "m_50076801", "d"},
                 new String[]{"token"});
         return name != null && token != null;
     }
@@ -569,8 +589,8 @@ public final class SessionSwitcher {
 
     private static Field findWorldStateField(Class<?> owner, boolean player) {
         String[] names = player
-                ? new String[]{"thePlayer", "player", "field_71439_g", "h", "field_1724"}
-                : new String[]{"theWorld", "world", "level", "field_71441_e", "f", "field_1687"};
+                ? new String[]{"thePlayer", "player", "field_71439_g", "f_28396371", "h", "field_1724"}
+                : new String[]{"theWorld", "world", "level", "field_71441_e", "f_26407825", "f", "field_1687"};
         for (String name : names) {
             Field field = findField(owner, name);
             if (field != null && !Modifier.isStatic(field.getModifiers())) {
@@ -608,7 +628,7 @@ public final class SessionSwitcher {
     }
 
     private static Method findMinecraftGetter(Class<?> mcClass) {
-        for (String name : new String[]{"getMinecraft", "getInstance", "func_71410_x", "method_1551", "A"}) {
+        for (String name : new String[]{"getMinecraft", "getInstance", "func_71410_x", "method_1551", "m_20213497", "A"}) {
             Method method = findNoArgMethod(mcClass, name);
             if (method != null && Modifier.isStatic(method.getModifiers())
                     && mcClass.isAssignableFrom(method.getReturnType())) return method;
@@ -622,7 +642,7 @@ public final class SessionSwitcher {
     }
 
     private static Method findScheduleMethod(Class<?> mcClass) {
-        for (String name : new String[]{"execute", "addScheduledTask", "func_152344_a", "method_18859", "a"}) {
+        for (String name : new String[]{"execute", "addScheduledTask", "func_152344_a", "method_18859", "executeTask", "m_78135006", "a"}) {
             for (Class<?> current = mcClass; current != null && current != Object.class;
                  current = current.getSuperclass()) {
                 try {
@@ -660,6 +680,8 @@ public final class SessionSwitcher {
                 "net.minecraft.client.gui.screens.ConnectScreen",
                 "net.minecraft.client.gui.screen.ConnectScreen",
                 "net.minecraft.class_412",
+                "net.minecraft.unmapped.C_43496149",
+                "net.minecraft.client.gui.screen.menu.multiplayer.ConnectScreen",
                 "net.minecraft.client.multiplayer.GuiConnecting",
                 "net.minecraft.client.gui.GuiConnecting",
                 "awz"
@@ -888,16 +910,17 @@ public final class SessionSwitcher {
     }
 
     private static Object currentScreen() {
-        if (screenField == null || minecraftInstance == null) return null;
+        if (minecraftInstance == null) return null;
         try {
-            return screenField.get(minecraftInstance);
+            if (guiScreen != null) return guiScreen.invoke(guiField.get(minecraftInstance));
+            return screenField == null ? null : screenField.get(minecraftInstance);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
     private static Field findScreenField(Class<?> owner) {
-        String[] names = {"currentScreen", "screen", "field_71462_r", "m", "field_1752"};
+        String[] names = {"currentScreen", "screen", "field_71462_r", "f_70816363", "m", "field_1755", "field_1752"};
         for (int i = 0; i < names.length; i++) {
             Field field = findField(owner, names[i]);
             if (field != null && !Modifier.isStatic(field.getModifiers())
@@ -928,12 +951,13 @@ public final class SessionSwitcher {
                 || type.getName().startsWith("java.")) return false;
         String name = type.getName();
         return name.endsWith("Screen") || name.endsWith("GuiScreen")
+                || name.equals("net.minecraft.unmapped.C_85740840")
                 || name.endsWith("class_437") || name.equals("axu");
     }
 
     private static Method findSetScreenMethod(Class<?> mcClass, Field screen) {
         Class<?> screenType = screen == null ? null : screen.getType();
-        String[] names = {"setScreen", "displayGuiScreen", "func_147108_a", "openScreen", "method_1507", "a"};
+        String[] names = {"setScreen", "displayGuiScreen", "func_147108_a", "openScreen", "method_1507", "m_52715402", "a"};
         for (int i = 0; i < names.length; i++) {
             Method method = findOneArgMethod(mcClass, names[i], screenType);
             if (method != null) return method;
@@ -1474,7 +1498,7 @@ public final class SessionSwitcher {
     public static synchronized String patchCosmetics() {
         try {
             ClassLoader cl = findLunarClassLoader();
-            System.out.println("[LunarCookies] Using classloader for cosmetics: " + cl);
+            if (!canLoadCosmetics(cl)) return "error:Lunar Client cosmetics unavailable";
 
             // Ensure initial default save files exist in prometheus/saved/
             ensureSavedFiles(cl);

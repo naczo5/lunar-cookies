@@ -89,7 +89,12 @@
             <FontIcon Glyph="&#xE774;"/>
           </NavigationViewItem.Icon>
         </NavigationViewItem>
-        <NavigationViewItem Content="Cosmetics" Tag="cosmetics">
+        <NavigationViewItem x:Name="ProvidersNavigationItem" Content="Providers" Tag="providers">
+          <NavigationViewItem.Icon>
+            <FontIcon Glyph="&#xE719;"/>
+          </NavigationViewItem.Icon>
+        </NavigationViewItem>
+        <NavigationViewItem Content="Cosmetics" Tag="cosmetics" Visibility="Collapsed">
           <NavigationViewItem.Icon>
             <FontIcon Glyph="&#xE8EC;"/>
           </NavigationViewItem.Icon>
@@ -119,47 +124,56 @@
             <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
 
-          <Grid Margin="4,0,4,14">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <StackPanel Spacing="3">
-              <TextBlock Text="Your accounts" Style="{StaticResource TitleTextBlockStyle}"/>
-              <TextBlock Text="Select an account, then use the controls below."
-                         Foreground="{ThemeResource SecondaryTextBrush}"/>
-            </StackPanel>
-            <Button Grid.Column="1" Margin="0,0,8,0" Style="{StaticResource CardButtonStyle}"
-                    IsEnabled="{Binding IsNotBusy}" Click="ImportFile_Click">
-              <StackPanel Orientation="Horizontal" Spacing="7">
-                <FontIcon Glyph="&#xE8E5;" FontSize="14"/>
-                <TextBlock Text="Import file"/>
-              </StackPanel>
-            </Button>
-            <Button Grid.Column="2" Margin="0,0,8,0" Style="{StaticResource CardButtonStyle}"
-                    IsEnabled="{Binding IsNotBusy}" Click="ImportText_Click">
-              <StackPanel Orientation="Horizontal" Spacing="7">
-                <FontIcon Glyph="&#xE77F;" FontSize="14"/>
-                <TextBlock Text="Paste / import"/>
-              </StackPanel>
-            </Button>
-            <Button Grid.Column="3" Style="{StaticResource CardButtonStyle}"
-                    IsEnabled="{Binding IsNotBusy}" Click="AddCracked_Click">
-              <StackPanel Orientation="Horizontal" Spacing="7">
-                <FontIcon Glyph="&#xE77B;" FontSize="14"/>
-                <TextBlock Text="Add cracked"/>
-              </StackPanel>
-            </Button>
-          </Grid>
+          <StackPanel Margin="4,0,4,10" Spacing="10">
+            <Grid ColumnSpacing="8">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Your accounts" VerticalAlignment="Center" Style="{StaticResource TitleTextBlockStyle}"/>
+              <Button Grid.Column="1" Content="Sign in with Microsoft" Style="{StaticResource CardButtonStyle}"
+                      Visibility="{x:Bind ViewModel.MicrosoftSignInVisibility}"
+                      IsEnabled="{Binding IsNotBusy}" Click="MicrosoftSignIn_Click"/>
+              <DropDownButton Grid.Column="2" Content="Import" IsEnabled="{Binding IsNotBusy}">
+                <DropDownButton.Flyout>
+                  <MenuFlyout>
+                    <MenuFlyoutItem Text="Account file" Click="ImportFile_Click"/>
+                    <MenuFlyoutItem Text="Paste account" Click="ImportText_Click"/>
+                    <MenuFlyoutSeparator/>
+                    <MenuFlyoutItem Text="Profile lists or CookieIAS files…" Click="ImportProfiles_Click"/>
+                    <MenuFlyoutItem Text="Folder of profile lists…" Click="ImportProfileFolder_Click"/>
+                    <MenuFlyoutItem Text="Paste profile list…" Click="PasteProfiles_Click"/>
+                    <MenuFlyoutSeparator/>
+                    <MenuFlyoutItem Text="Account providers…" Click="OpenProviders_Click"/>
+                  </MenuFlyout>
+                </DropDownButton.Flyout>
+              </DropDownButton>
+              <Button Grid.Column="3" Content="Add cracked" Style="{StaticResource CardButtonStyle}"
+                      IsEnabled="{Binding IsNotBusy}" Click="AddCracked_Click"/>
+            </Grid>
+            <Grid ColumnSpacing="8" IsEnabled="{Binding IsNotBusy}">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBox x:Name="AccountSearch" PlaceholderText="Search by name, UUID or source"
+                       AutomationProperties.Name="Search accounts" TextChanged="AccountSearch_TextChanged"/>
+              <TextBlock Grid.Column="1" Text="{Binding SelectionSummary}" VerticalAlignment="Center"
+                         Foreground="{ThemeResource SecondaryTextBrush}" Margin="6,0"/>
+              <Button Grid.Column="2" Content="Select all" Click="SelectAllAccounts_Click"
+                      ToolTipService.ToolTip="Select all matching accounts. Use Ctrl or Shift to select individual cards."/>
+              <Button Grid.Column="3" Content="Clear selection" Click="ClearAccountSelection_Click"/>
+            </Grid>
+          </StackPanel>
 
           <Grid Grid.Row="1">
             <GridView x:Name="AccountGrid"
-                      ItemsSource="{Binding Accounts}"
-                      SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
-                      SelectionMode="Single"
-                      IsItemClickEnabled="True"
+                      SelectionMode="Extended"
+                      SelectionChanged="AccountGrid_SelectionChanged"
                       IsEnabled="{Binding IsNotBusy}"
                       Loaded="AccountGrid_Loaded"
                       SizeChanged="AccountGrid_SizeChanged"
@@ -245,9 +259,9 @@
                         VerticalAlignment="Center" Spacing="8">
               <FontIcon Glyph="&#xE77B;" FontSize="42"
                         Foreground="{ThemeResource SecondaryTextBrush}"/>
-              <TextBlock Text="No accounts yet" FontSize="20" FontWeight="SemiBold"
+              <TextBlock x:Name="EmptyAccountsTitle" Text="No accounts yet" FontSize="20" FontWeight="SemiBold"
                          HorizontalAlignment="Center"/>
-              <TextBlock Text="Import a Localts token or Microsoft cookie file to get started."
+              <TextBlock x:Name="EmptyAccountsHint" Text="Import a profile list or add an offline account."
                          Foreground="{ThemeResource SecondaryTextBrush}"
                          TextAlignment="Center" MaxWidth="420"/>
             </StackPanel>
@@ -268,7 +282,7 @@
                       IsEnabled="{Binding CanUseAccount}" Click="UseAccount_Click">
                 <StackPanel Orientation="Horizontal" Spacing="7">
                   <FontIcon Glyph="&#xE8FB;" FontSize="14"/>
-                  <TextBlock Text="Use account"/>
+                  <TextBlock Text="{Binding UseAccountLabel}"/>
                 </StackPanel>
               </Button>
               <Button Grid.Column="1" Style="{StaticResource CardButtonStyle}"
@@ -279,11 +293,423 @@
                       Foreground="{ThemeResource SystemFillColorCriticalBrush}">
                 <StackPanel Orientation="Horizontal" Spacing="7">
                   <FontIcon Glyph="&#xE74D;" FontSize="14"/>
-                  <TextBlock Text="Delete"/>
+                  <TextBlock Text="{Binding DeleteAccountLabel}"/>
                 </StackPanel>
               </Button>
             </Grid>
           </Border>
+        </Grid>
+
+        <Grid x:Name="ProvidersPage" Margin="16,12,16,16" Visibility="Collapsed">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12" Padding="4,0,4,16">
+              <StackPanel x:Name="ProviderHubPanel" Spacing="12">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Account Providers" Style="{StaticResource TitleTextBlockStyle}"/>
+                  <TextBlock Text="Select a provider to buy accounts, manage orders, or import tokens."
+                             Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                </StackPanel>
+
+                <Border Padding="18" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="42" Height="42" CornerRadius="21"
+                            Background="{StaticResource BrandGreenBrush}">
+                      <FontIcon Glyph="&#xE719;" FontSize="18" Foreground="White"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                      <TextBlock Text="Localts Store" FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="Localts marketplace: balance, products, buying alts, order sync and replacement requests."
+                                 Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="Open Localts" Style="{StaticResource BrandButtonStyle}"
+                            Click="ProviderOpenLocalts_Click"/>
+                  </Grid>
+                </Border>
+
+                <Border Padding="18" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="42" Height="42" CornerRadius="21"
+                            Background="{StaticResource BrandGreenBrush}">
+                      <FontIcon Glyph="&#xE7BF;" FontSize="18" Foreground="White"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                      <TextBlock Text="RaveAlts" FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="RaveAlts API: live stock, key credits, purchases with auto-refunds, history, and cached account data."
+                                 Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="Open RaveAlts" Style="{StaticResource BrandButtonStyle}"
+                            Click="ProviderOpenRaveAlts_Click"/>
+                  </Grid>
+                </Border>
+
+                <Border Padding="18" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="42" Height="42" CornerRadius="21"
+                            Background="{ThemeResource SubtleBackgroundBrush}">
+                      <FontIcon Glyph="&#xE72C;" FontSize="18"
+                                Foreground="{ThemeResource SecondaryTextBrush}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                      <TextBlock Text="More Providers Coming Soon" FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="Additional account providers and marketplaces will appear here."
+                                 Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="Coming soon" IsEnabled="False"
+                            Style="{StaticResource CardButtonStyle}"/>
+                  </Grid>
+                </Border>
+              </StackPanel>
+
+              <StackPanel x:Name="LocaltsPanel" Visibility="Collapsed" Spacing="12">
+                <Grid ColumnSpacing="10">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Spacing="3">
+                    <TextBlock Text="Localts Marketplace" Style="{StaticResource TitleTextBlockStyle}"/>
+                    <TextBlock Text="Localts API v1: balance, products, purchases, orders and replacements."
+                               Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <Button Grid.Column="1" Content="All providers" Style="{StaticResource CardButtonStyle}"
+                          Click="ProviderHub_Click"/>
+                </Grid>
+
+                <Border x:Name="LocaltsKeyPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="Localts API Key" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock Text="Enter your Localts API key. Requests are only sent to localts.store when you use Localts features."
+                               Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="API Key" FontWeight="SemiBold"/>
+                    <PasswordBox x:Name="LocaltsKeyBox" PlaceholderText="Enter Localts API Key..." MaxLength="256"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Save &amp; Connect" Style="{StaticResource BrandButtonStyle}"
+                              Click="LocaltsSaveKey_Click"/>
+                      <Button Content="Get API Key" Style="{StaticResource CardButtonStyle}"
+                              Click="LocaltsOpenKeyPage_Click"/>
+                      <Button Content="Back" Style="{StaticResource CardButtonStyle}"
+                              Click="ProviderHub_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="LocaltsKeyStatusText" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="LocaltsOverviewPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="LocaltsUserText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="LocaltsStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Buy Alts" Style="{StaticResource BrandButtonStyle}"
+                              Click="LocaltsOpenBuy_Click"/>
+                      <Button x:Name="LocaltsImportButton" Content="Import Accounts (0)"
+                              Click="LocaltsImportAccounts_Click"/>
+                      <Button Content="Orders &amp; Replacements" Click="LocaltsOpenOrders_Click"/>
+                      <Button Content="Refresh" Click="LocaltsRefresh_Click"/>
+                      <Button Content="API Key" Click="LocaltsEditKey_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Store" Style="{StaticResource CardButtonStyle}"
+                              Click="LocaltsOpenStore_Click"/>
+                      <Button Content="Back to providers" Style="{StaticResource CardButtonStyle}"
+                              Click="ProviderHub_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="LocaltsBuyPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="Buy Alts (Localts)" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="LocaltsBuyUserText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="LocaltsProductInfoText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="LocaltsProductDetailsText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="LocaltsProductPrevButton" Content="Prev" Click="LocaltsProductPrev_Click"/>
+                      <Button x:Name="LocaltsProductNextButton" Content="Next" Click="LocaltsProductNext_Click"/>
+                      <TextBlock x:Name="LocaltsBuyQtyText" VerticalAlignment="Center"/>
+                      <Button Content="-" Click="LocaltsQtyDec_Click"/>
+                      <Button Content="+" Click="LocaltsQtyInc_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="LocaltsBuyTotalText" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="LocaltsBuyStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="LocaltsBuyConfirmButton" Content="Buy &amp; Import"
+                              Style="{StaticResource BrandButtonStyle}" Click="LocaltsBuyConfirm_Click"/>
+                      <Button Content="Refresh products" Click="LocaltsRefreshProducts_Click"/>
+                      <Button Content="Store" Style="{StaticResource CardButtonStyle}"
+                              Click="LocaltsOpenStore_Click"/>
+                      <Button Content="Back" Style="{StaticResource CardButtonStyle}"
+                              Click="LocaltsBackToOverview_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="LocaltsOrdersPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="Localts Orders &amp; Replacements" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="LocaltsOrdersStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Load orders" Style="{StaticResource BrandButtonStyle}"
+                              Click="LocaltsLoadOrders_Click"/>
+                      <Button Content="Refresh all &amp; packaged accounts" Click="LocaltsRefresh_Click"/>
+                      <Button Content="Back to overview" Style="{StaticResource CardButtonStyle}"
+                              Click="LocaltsBackToOverview_Click"/>
+                    </StackPanel>
+                    <TextBlock Text="Order" FontWeight="SemiBold"/>
+                    <ComboBox x:Name="LocaltsOrderCombo" PlaceholderText="Select an order..."
+                              HorizontalAlignment="Stretch" SelectionChanged="LocaltsOrderCombo_SelectionChanged"/>
+                    <TextBlock x:Name="LocaltsOrderDetailsText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="LocaltsOrderImportButton" Content="Import selected order accounts"
+                              Click="LocaltsImportSelectedOrder_Click"/>
+                    </StackPanel>
+                    <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
+                    <TextBlock Text="Replacement request" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock Text="Open a replacement request for selected packaged order (warranty rules apply). Proof files are optional."
+                               Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="Details (up to 1000 characters)" FontWeight="SemiBold"/>
+                    <TextBox x:Name="LocaltsReplaceDetailsBox" AcceptsReturn="True" TextWrapping="Wrap"
+                             MinHeight="70" MaxHeight="150"
+                             PlaceholderText="Describe the problem..."/>
+                    <TextBlock Text="Issue label (optional, up to 100 characters)" FontWeight="SemiBold"/>
+                    <TextBox x:Name="LocaltsReplaceIssueBox" MaxLength="100"
+                             PlaceholderText="Optional issue label"/>
+                    <TextBlock Text="Number of items to replace" FontWeight="SemiBold"/>
+                    <TextBox x:Name="LocaltsReplaceAmountBox" Width="160" HorizontalAlignment="Left"
+                             PlaceholderText="e.g. 1"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Add proof files" Click="LocaltsAddProofFiles_Click"/>
+                      <Button Content="Clear files" Click="LocaltsClearProofFiles_Click"/>
+                      <Button x:Name="LocaltsRequestReplaceButton" Content="Request replacement"
+                              Style="{StaticResource BrandButtonStyle}" Click="LocaltsRequestReplacement_Click"/>
+                      <Button x:Name="LocaltsOpenReplacementButton" Content="Open replacement page"
+                              Visibility="Collapsed" Click="LocaltsOpenReplacementPage_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="LocaltsReplaceFilesText" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="LocaltsReplaceStatusText" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+
+              <StackPanel x:Name="RaveAltsPanel" Visibility="Collapsed" Spacing="12">
+                <Grid ColumnSpacing="10">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Spacing="3">
+                    <TextBlock Text="RaveAlts" Style="{StaticResource TitleTextBlockStyle}"/>
+                    <TextBlock Text="RaveAlts API: live stock, credits, purchases, history and cached account data."
+                               Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                  </StackPanel>
+                  <Button Grid.Column="1" Content="All providers" Style="{StaticResource CardButtonStyle}"
+                          Click="ProviderHub_Click"/>
+                </Grid>
+
+                <Border x:Name="RaveAltsKeyPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="RaveAlts API Key" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock Text="Required for credits, purchases, history and account data. Live stock can be browsed without a key. Requests go only to ravealts.com."
+                               Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="API Key" FontWeight="SemiBold"/>
+                    <PasswordBox x:Name="RaveAltsKeyBox" PlaceholderText="Enter RaveAlts API Key..." MaxLength="256"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Save &amp; Connect" Style="{StaticResource BrandButtonStyle}"
+                              Click="RaveAltsSaveKey_Click"/>
+                      <Button Content="Get API Key" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsOpenSettings_Click"/>
+                      <Button Content="Browse Live Stock (No Key)" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsBrowseStock_Click"/>
+                      <Button Content="Back" Style="{StaticResource CardButtonStyle}"
+                              Click="ProviderHub_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="RaveAltsKeyStatusText" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="RaveAltsOverviewPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock x:Name="RaveAltsCreditsText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="RaveAltsStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Buy Alts / Live Stock" Style="{StaticResource BrandButtonStyle}"
+                              Click="RaveAltsOpenBuy_Click"/>
+                      <Button x:Name="RaveAltsHistoryButton" Content="Purchase History (0)"
+                              Click="RaveAltsOpenHistory_Click"/>
+                      <Button x:Name="RaveAltsImportButton" Content="Import (0)"
+                              Click="RaveAltsImportAll_Click"/>
+                      <Button Content="Account Data" Click="RaveAltsAccountDataFromOverview_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Refresh" Click="RaveAltsRefreshAll_Click"/>
+                      <Button Content="Store" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsOpenStore_Click"/>
+                      <Button Content="API Docs" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsOpenDocs_Click"/>
+                      <Button Content="API Key" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsEditKey_Click"/>
+                      <Button Content="Back to providers" Style="{StaticResource CardButtonStyle}"
+                              Click="ProviderHub_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="RaveAltsBuyPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="Buy Alts / Live Stock (RaveAlts)" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="RaveAltsBuyHeaderText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="RaveAltsStockItemText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="RaveAltsStockDetailText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Prev" Click="RaveAltsPrevType_Click"/>
+                      <Button Content="Next" Click="RaveAltsNextType_Click"/>
+                      <TextBlock x:Name="RaveAltsBuyQtyText" VerticalAlignment="Center"/>
+                      <Button Content="-" Click="RaveAltsQtyDec_Click"/>
+                      <Button Content="+" Click="RaveAltsQtyInc_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="RaveAltsBuyStatusText" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="RaveAltsPollingNoteText" Visibility="Collapsed"
+                               Text="Auto-checking /alts/history every 3s..." TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="RaveAltsBuyConfirmButton" Content="Buy &amp; Import"
+                              Style="{StaticResource BrandButtonStyle}" Click="RaveAltsBuyConfirm_Click"/>
+                      <Button x:Name="RaveAltsCheckStatusButton" Content="Check Validation Status"
+                              Visibility="Collapsed" Click="RaveAltsCheckStatus_Click"/>
+                      <Button Content="Refresh stock" Click="RaveAltsRefreshStock_Click"/>
+                      <Button Content="Back" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsBuyBack_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="RaveAltsDeliveryPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="RaveAlts Delivery" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="RaveAltsDeliveryHeaderText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="RaveAltsDeliveryCostText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="RaveAltsDeliveryAccountsText" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="RaveAltsDeliveryStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="RaveAltsDeliveryImportButton" Content="Import (0)"
+                              Style="{StaticResource BrandButtonStyle}" Click="RaveAltsImportDelivery_Click"/>
+                      <Button Content="Copy Accounts" Click="RaveAltsCopyDelivery_Click"/>
+                      <Button Content="Account Data" Click="RaveAltsAccountDataFromDelivery_Click"/>
+                      <Button Content="Back to overview" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsBackToOverview_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="RaveAltsHistoryPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="RaveAlts Purchase History" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="RaveAltsHistoryStatusText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="RaveAltsHistoryEntryText" TextWrapping="Wrap" FontSize="14"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Prev" Click="RaveAltsPrevHistory_Click"/>
+                      <Button Content="Next" Click="RaveAltsNextHistory_Click"/>
+                      <Button x:Name="RaveAltsHistoryImportButton" Content="Import (0)"
+                              Style="{StaticResource BrandButtonStyle}" Click="RaveAltsImportSelectedHistory_Click"/>
+                      <Button Content="Copy Accounts" Click="RaveAltsCopySelectedHistory_Click"/>
+                      <Button Content="Account Data" Click="RaveAltsAccountDataFromHistory_Click"/>
+                      <Button Content="Refresh" Click="RaveAltsRefreshHistory_Click"/>
+                      <Button Content="Back to overview" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsBackToOverview_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <Border x:Name="RaveAltsDataPanel" Visibility="Collapsed" Padding="20" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundBrush}"
+                        BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                  <StackPanel Spacing="12">
+                    <TextBlock Text="RaveAlts Account Data" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="Cached validation/profile data (expires after 24h)"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="RaveAltsEmailPrevButton" Content="Prev" Visibility="Collapsed"
+                              Click="RaveAltsPrevEmail_Click"/>
+                      <Button x:Name="RaveAltsEmailNextButton" Content="Next" Visibility="Collapsed"
+                              Click="RaveAltsNextEmail_Click"/>
+                      <TextBox x:Name="RaveAltsEmailBox" Width="300"
+                               PlaceholderText="user@example.com" MaxLength="160"/>
+                      <Button Content="Lookup" Style="{StaticResource BrandButtonStyle}"
+                              Click="RaveAltsLookupAccountData_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="RaveAltsDataLinesText" TextWrapping="Wrap" FontFamily="Consolas"
+                               FontSize="12"/>
+                    <TextBlock x:Name="RaveAltsDataPageText" TextWrapping="Wrap"
+                               Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    <TextBlock x:Name="RaveAltsDataStatusText" TextWrapping="Wrap"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button Content="Prev page" Click="RaveAltsPrevDataPage_Click"/>
+                      <Button Content="Next page" Click="RaveAltsNextDataPage_Click"/>
+                      <Button Content="Copy Raw JSON" Click="RaveAltsCopyAccountDataJson_Click"/>
+                      <Button Content="Back" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsDataBack_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
         </Grid>
 
         <Grid x:Name="ServersPage" Margin="16,12,16,16" Visibility="Collapsed">
@@ -296,7 +722,7 @@
 
           <StackPanel Spacing="3" Margin="4,0,4,14">
             <TextBlock Text="Server browser" Style="{StaticResource TitleTextBlockStyle}"/>
-            <TextBlock Text="Join from this window so Lunar's Microsoft-account menu is not required."
+            <TextBlock Text="Join a server using the active Minecraft account."
                        Foreground="{ThemeResource SecondaryTextBrush}" TextWrapping="Wrap"/>
           </StackPanel>
 
@@ -746,8 +1172,10 @@
 
                   <ComboBox x:Name="SettingsAccountComboBox"
                             HorizontalAlignment="Stretch"
+                            IsEnabled="{Binding IsNotBusy}"
                             ItemsSource="{Binding Accounts}"
-                            SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                            SelectedItem="{Binding SelectedAccount, Mode=OneWay}"
+                            SelectionChanged="SettingsAccount_SelectionChanged"
                             DisplayMemberPath="Account.DisplayLabel"
                             PlaceholderText="Select an account to manage..."/>
 
@@ -859,6 +1287,8 @@
                             IsEnabled="{Binding CanApplyNickname}"/>
                   </Grid>
 
+                  <Button Content="Check name-change eligibility"
+                          Click="CheckNameEligibility_Click" IsEnabled="{Binding CanManageProfile}"/>
                   <TextBlock Text="{Binding NicknameStatus}"
                              TextWrapping="Wrap" FontSize="12"
                              Foreground="{ThemeResource SecondaryTextBrush}"
@@ -975,7 +1405,7 @@
           <FontIcon Glyph="&#xE8E5;" FontSize="30" Foreground="White"
                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
-        <TextBlock Text="Drop account files to import"
+        <TextBlock Text="Drop account files or a profile folder to import"
                    FontSize="24" FontWeight="SemiBold"
                    HorizontalAlignment="Center"/>
         <TextBlock Text="Localts tokens, Netscape cookies, and cookie text files are supported."
