@@ -263,8 +263,7 @@ public sealed class LocaltsClient : IDisposable
         }
         catch (Exception ex) when (ex is not LocaltsException)
         {
-            throw new LocaltsException("Failed to parse Localts profile: " + ex.Message, ex,
-                "ias.error.localts.failed", ex.Message);
+            throw InvalidResponse("profile");
         }
     }
 
@@ -278,8 +277,7 @@ public sealed class LocaltsClient : IDisposable
         }
         catch (Exception ex) when (ex is not LocaltsException)
         {
-            throw new LocaltsException("Failed to parse Localts products: " + ex.Message, ex,
-                "ias.error.localts.failed", ex.Message);
+            throw InvalidResponse("products");
         }
     }
 
@@ -298,8 +296,7 @@ public sealed class LocaltsClient : IDisposable
         }
         catch (Exception ex) when (ex is not LocaltsException)
         {
-            throw new LocaltsException("Failed to parse Localts purchase result: " + ex.Message, ex,
-                "ias.error.localts.failed", ex.Message);
+            throw InvalidResponse("purchase result");
         }
     }
 
@@ -318,8 +315,7 @@ public sealed class LocaltsClient : IDisposable
         }
         catch (Exception ex) when (ex is not LocaltsException)
         {
-            throw new LocaltsException("Failed to parse Localts orders: " + ex.Message, ex,
-                "ias.error.localts.failed", ex.Message);
+            throw InvalidResponse("orders");
         }
     }
 
@@ -355,8 +351,7 @@ public sealed class LocaltsClient : IDisposable
         }
         catch (Exception ex) when (ex is not LocaltsException)
         {
-            throw new LocaltsException("Failed to parse Localts order details: " + ex.Message, ex,
-                "ias.error.localts.failed", ex.Message);
+            throw InvalidResponse("order details");
         }
     }
 
@@ -381,8 +376,7 @@ public sealed class LocaltsClient : IDisposable
         }
         catch (Exception ex) when (ex is not LocaltsException)
         {
-            throw new LocaltsException("Failed to parse Localts replacement result: " + ex.Message, ex,
-                "ias.error.localts.failed", ex.Message);
+            throw InvalidResponse("replacement result");
         }
     }
 
@@ -401,6 +395,14 @@ public sealed class LocaltsClient : IDisposable
                 list.Add(content);
         }
         return list;
+    }
+
+    // Response bodies and transport exceptions may contain credentials. Only pass
+    // locally defined descriptions and status codes to the UI and diagnostic log.
+    private static LocaltsException InvalidResponse(string operation)
+    {
+        string message = $"Invalid Localts response for {operation}.";
+        return new LocaltsException(message, "ias.error.localts.failed", message);
     }
 
     private async Task<JsonDocument> SendJsonAsync(string method, string url, byte[]? body,
@@ -427,22 +429,11 @@ public sealed class LocaltsClient : IDisposable
                 await HandleHttpErrorAsync(resp, code, ct).ConfigureAwait(false);
 
             string respBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(respBody))
-                throw new JsonException("Received empty response body from " + operation);
-
-            JsonDocument doc;
-            try
-            {
-                doc = JsonDocument.Parse(respBody);
-            }
-            catch (JsonException ex)
-            {
-                throw new JsonException("Failed to parse response from " + operation + ": " + ex.Message, ex);
-            }
+            JsonDocument doc = JsonDocument.Parse(respBody);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 doc.Dispose();
-                throw new JsonException("Expected JSON object from " + operation + ", got: " + respBody);
+                throw InvalidResponse(operation);
             }
             try
             {
@@ -459,15 +450,19 @@ public sealed class LocaltsClient : IDisposable
         {
             throw;
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        catch (JsonException)
         {
-            throw new LocaltsException("Localts request timed out.", ex, "ias.error.localts.network",
+            throw InvalidResponse(operation);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new LocaltsException("Localts request timed out.", "ias.error.localts.network",
                 "Request timed out.");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw new LocaltsException("Localts request failed: " + ex.Message, ex,
-                "ias.error.localts.network", ex.Message);
+            throw new LocaltsException("Localts request failed.", "ias.error.localts.network",
+                "Request failed.");
         }
     }
 
@@ -480,8 +475,8 @@ public sealed class LocaltsClient : IDisposable
         {
             string error = ProviderHttp.OptString(obj, "error", "Operation failed") ?? "Operation failed";
             if (IsOutOfStock(error))
-                throw new LocaltsException(error, "ias.localts.buy.outOfStock");
-            throw new LocaltsException(error, "ias.error.localts.failed", error);
+                throw new LocaltsException("Out of stock.", "ias.localts.buy.outOfStock");
+            throw new LocaltsException("Localts operation failed.", "ias.error.localts.failed", "Operation failed.");
         }
     }
 
@@ -521,12 +516,8 @@ public sealed class LocaltsClient : IDisposable
             // Non-JSON error body.
         }
 
-        if (extracted != null)
-        {
-            if (IsOutOfStock(extracted))
-                throw new LocaltsException(extracted, "ias.localts.buy.outOfStock");
-            throw new LocaltsException(extracted, "ias.error.localts.failed", extracted);
-        }
+        if (IsOutOfStock(extracted))
+            throw new LocaltsException("Out of stock.", "ias.localts.buy.outOfStock");
         throw new LocaltsException("Localts server returned HTTP " + code, "ias.error.localts.http", code);
     }
 
@@ -730,10 +721,10 @@ public sealed class LocaltsClient : IDisposable
                 stream.Write(fileBytes, 0, fileBytes.Length);
                 WriteText("\r\n");
             }
-            catch (IOException ex)
+            catch (IOException)
             {
-                throw new LocaltsException("Failed to construct multipart replacement request: " + ex.Message, ex,
-                    "ias.error.localts.network", ex.Message);
+                throw new LocaltsException("Unable to read proof file.",
+                    "ias.error.localts.failed", "Unable to read proof file.");
             }
         }
         WriteText("--" + boundary + "--\r\n");

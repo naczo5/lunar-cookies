@@ -7,6 +7,7 @@ internal static class ProviderClientTests
 {
     public static IEnumerable<(string Name, Action Run)> GetTests()
     {
+        yield return ("Localts errors omit sensitive response and transport details", TestLocaltsErrorPrivacy);
         yield return ("Localts parse profile, products and purchase", TestLocaltsBasicParsing);
         yield return ("Localts parse orders, packaged, pending and refunded orders", TestLocaltsOrders);
         yield return ("Localts parse replacement result and extract order accounts", TestLocaltsReplacementAndExtraction);
@@ -21,6 +22,38 @@ internal static class ProviderClientTests
         yield return ("RaveAlts formatting and amount validation", TestRaveAltsFormatting);
         yield return ("RaveAlts client sends bearer header, purchase body and scrubs keys", TestRaveAltsHttpCompatibility);
         yield return ("Provider delivered payloads parse as cookie/token accounts", TestProviderPayloadParsing);
+    }
+
+    private static void TestLocaltsErrorPrivacy()
+    {
+        const string marker = "private-test-value";
+        void Check(Func<HttpRequestMessage, Task<HttpResponseMessage>> send, string expectedKey)
+        {
+            using var handler = new RecordingHandler(send);
+            using var client = new LocaltsClient(marker, "https://example.invalid", handler);
+            try
+            {
+                client.GetMeAsync().GetAwaiter().GetResult();
+                throw new InvalidOperationException("Expected a Localts error.");
+            }
+            catch (LocaltsException error)
+            {
+                Assert(error.TranslationKey == expectedKey);
+                Assert(!error.ToString().Contains(marker));
+                Assert(!string.Join(" ", error.Args).Contains(marker));
+                Assert(!ProviderStatus.FromThrowable(error, error.TranslationKey, error.Args).Describe().Contains(marker));
+            }
+        }
+
+        Check(_ => Task.FromResult(Json("""["private-test-value"]""")), "ias.error.localts.failed");
+        Check(_ => Task.FromResult(Json("""{"private-test-value":""")), "ias.error.localts.failed");
+        Check(_ => Task.FromResult(Json("""{"success":false,"error":"private-test-value"}""")), "ias.error.localts.failed");
+        Check(_ => Task.FromResult(Json("""{"success":false,"error":"out of stock private-test-value"}""")), "ias.localts.buy.outOfStock");
+        Check(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""{"message":"private-test-value"}""")
+        }), "ias.error.localts.http");
+        Check(_ => throw new HttpRequestException(marker), "ias.error.localts.network");
     }
 
     private static void TestLocaltsBasicParsing()
