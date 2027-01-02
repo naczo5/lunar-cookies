@@ -9,6 +9,7 @@ public sealed class AppSettings
     public bool ExitWhenMinecraftCloses { get; set; } = true;
     public bool PopulateLunarAccountManager { get; set; }
     public bool AutoUnlockCosmetics { get; set; }
+    public bool ShowCosmeticsTab { get; set; }
     public string LocaltsApiKey { get; set; } = "";
     public string RaveAltsApiKey { get; set; } = "";
 }
@@ -64,6 +65,7 @@ public sealed class AppSettingsStore
             ExitWhenMinecraftCloses = settings.ExitWhenMinecraftCloses,
             PopulateLunarAccountManager = settings.PopulateLunarAccountManager,
             AutoUnlockCosmetics = settings.AutoUnlockCosmetics,
+            ShowCosmeticsTab = settings.ShowCosmeticsTab,
             LocaltsApiKey = SecretProtection.Protect(settings.LocaltsApiKey, LocaltsKeyPurpose),
             RaveAltsApiKey = SecretProtection.Protect(settings.RaveAltsApiKey, RaveAltsKeyPurpose)
         };

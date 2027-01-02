@@ -52,6 +52,8 @@ public sealed partial class MainWindow : Window
         ViewModel.ExitWhenMinecraftCloses = _settings.ExitWhenMinecraftCloses;
         ViewModel.PopulateLunarAccountManager = _settings.PopulateLunarAccountManager;
         ViewModel.AutoUnlockCosmetics = _settings.AutoUnlockCosmetics;
+        ViewModel.ShowCosmeticsTab = _settings.ShowCosmeticsTab;
+        ShowCosmeticsTabCheckBox.IsChecked = _settings.ShowCosmeticsTab;
         ConfigureWindow();
         ConfigureTrayIcon();
 
@@ -1087,6 +1089,7 @@ public sealed partial class MainWindow : Window
         _settings.ExitWhenMinecraftCloses = ViewModel.ExitWhenMinecraftCloses;
         _settings.PopulateLunarAccountManager = ViewModel.PopulateLunarAccountManager;
         _settings.AutoUnlockCosmetics = ViewModel.AutoUnlockCosmetics;
+        _settings.ShowCosmeticsTab = ViewModel.ShowCosmeticsTab;
         try
         {
             _settingsStore.Save(_settings);
@@ -1100,6 +1103,26 @@ public sealed partial class MainWindow : Window
 
         if (populateNow)
             TryPopulateAllLunarAccounts();
+    }
+
+    private void ShowCosmeticsTabCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_settingsReady)
+            return;
+        bool enabled = ShowCosmeticsTabCheckBox.IsChecked == true;
+        ViewModel.ShowCosmeticsTab = enabled;
+        _settings.ShowCosmeticsTab = enabled;
+        if (!enabled && ReferenceEquals(MainNavigation.SelectedItem, CosmeticsNavigationItem))
+            MainNavigation.SelectedItem = AccountsNavigationItem;
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            Log($"Unable to save settings: {ex.Message}");
+            ShowNotice("Settings not saved", ex.Message, InfoBarSeverity.Warning);
+        }
     }
 
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)

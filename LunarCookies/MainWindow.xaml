@@ -94,7 +94,8 @@
             <FontIcon Glyph="&#xE719;"/>
           </NavigationViewItem.Icon>
         </NavigationViewItem>
-        <NavigationViewItem Content="Cosmetics" Tag="cosmetics" Visibility="Collapsed">
+        <NavigationViewItem x:Name="CosmeticsNavigationItem" Content="Cosmetics" Tag="cosmetics"
+                            Visibility="{Binding CosmeticsTabVisibility}">
           <NavigationViewItem.Icon>
             <FontIcon Glyph="&#xE8EC;"/>
           </NavigationViewItem.Icon>
@@ -980,6 +981,10 @@
                            Foreground="{ThemeResource SecondaryTextBrush}"/>
               </StackPanel>
 
+              <InfoBar IsOpen="True" IsClosable="False" Severity="Warning"
+                       Title="Cosmetics unlocker does not work"
+                       Message="This feature does not currently work and is hidden by default. You can disable this tab again in Settings."/>
+
               <Border Padding="20" CornerRadius="10"
                       Background="{ThemeResource CardBackgroundBrush}"
                       BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
@@ -1303,91 +1308,115 @@
         </Grid>
 
         <Grid x:Name="SettingsPage" Margin="20,12,20,20" Visibility="Collapsed">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-          </Grid.RowDefinitions>
-          <StackPanel Spacing="3" Margin="0,0,0,14">
-            <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}"/>
-            <TextBlock Text="Choose how Lunar Cookies behaves in the background."
-                       Foreground="{ThemeResource SecondaryTextBrush}"/>
-          </StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="14">
+              <StackPanel Spacing="3">
+                <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}"/>
+                <TextBlock Text="Choose how Lunar Cookies behaves in the background."
+                           Foreground="{ThemeResource SecondaryTextBrush}"/>
+              </StackPanel>
 
-          <Border Grid.Row="1" Padding="20" CornerRadius="10"
-                  Background="{ThemeResource CardBackgroundBrush}"
-                  BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
-            <StackPanel Spacing="20">
-              <Grid ColumnSpacing="20">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="4">
-                  <TextBlock Text="Minimize to notification area"
-                             FontSize="16" FontWeight="SemiBold"/>
-                  <TextBlock Text="Clicking Minimize hides the window to the tray. Double-click the tray icon to restore it."
-                             TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
+              <Border Padding="20" CornerRadius="10"
+                      Background="{ThemeResource CardBackgroundBrush}"
+                      BorderBrush="{ThemeResource CardBorderBrush}" BorderThickness="1">
+                <StackPanel Spacing="20">
+                  <Grid ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Minimize to notification area"
+                                 FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="Clicking Minimize hides the window to the tray. Double-click the tray icon to restore it."
+                                 TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1" x:Name="MinimizeToTrayToggle"
+                                  IsOn="{Binding MinimizeToTray, Mode=TwoWay}"
+                                  Toggled="SettingsToggle_Toggled"/>
+                  </Grid>
+
+                  <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
+
+                  <Grid ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Exit when Minecraft closes"
+                                 FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="After a supported Minecraft client has been detected, close Lunar Cookies automatically when the game process exits."
+                                 TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1" x:Name="ExitWithMinecraftToggle"
+                                  IsOn="{Binding ExitWhenMinecraftCloses, Mode=TwoWay}"
+                                  Toggled="SettingsToggle_Toggled"/>
+                  </Grid>
+
+                  <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
+
+                  <Grid ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Populate Lunar account manager"
+                                 FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="When enabled, Lunar Cookies writes your Microsoft accounts into Lunar Client's local accounts.json using Lunar's own file format (including refresh tokens). Lunar only reads that file at startup, so fully close Lunar and relaunch it afterward. Cookie-only accounts without a refresh token may still be rejected. Off by default."
+                                 TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1" x:Name="PopulateLunarAccountManagerToggle"
+                                  IsOn="{Binding PopulateLunarAccountManager, Mode=TwoWay}"
+                                  Toggled="SettingsToggle_Toggled"/>
+                  </Grid>
+
+                  <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
+
+                  <Grid ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Auto-unlock Lunar cosmetics on connect"
+                                 FontSize="16" FontWeight="SemiBold"/>
+                      <TextBlock Text="Automatically patch Lunar Client cosmetics, emotes, badges, and sprays as soon as the session bridge connects to Minecraft."
+                                 TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1" x:Name="AutoUnlockCosmeticsToggle"
+                                  IsOn="{Binding AutoUnlockCosmetics, Mode=TwoWay}"
+                                  Toggled="SettingsToggle_Toggled"/>
+                  </Grid>
+
+                  <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
+
+                  <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="20">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="Show Cosmetics tab"
+                                   FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Text="Show the hidden Cosmetics tab in the navigation sidebar."
+                                   TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
+                      </StackPanel>
+                      <CheckBox Grid.Column="1" x:Name="ShowCosmeticsTabCheckBox"
+                                Content="Enable" VerticalAlignment="Center" MinWidth="0"
+                                Checked="ShowCosmeticsTabCheckBox_Changed"
+                                Unchecked="ShowCosmeticsTabCheckBox_Changed"/>
+                    </Grid>
+                    <InfoBar IsOpen="True" IsClosable="False" Severity="Warning"
+                             Title="Notice: Cosmetics unlocker does not work"
+                             Message="The Cosmetics tab is disabled by default because the unlocker does not currently work."/>
+                  </StackPanel>
                 </StackPanel>
-                <ToggleSwitch Grid.Column="1" x:Name="MinimizeToTrayToggle"
-                              IsOn="{Binding MinimizeToTray, Mode=TwoWay}"
-                              Toggled="SettingsToggle_Toggled"/>
-              </Grid>
-
-              <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
-
-              <Grid ColumnSpacing="20">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="4">
-                  <TextBlock Text="Exit when Minecraft closes"
-                             FontSize="16" FontWeight="SemiBold"/>
-                  <TextBlock Text="After a supported Minecraft client has been detected, close Lunar Cookies automatically when the game process exits."
-                             TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
-                </StackPanel>
-                <ToggleSwitch Grid.Column="1" x:Name="ExitWithMinecraftToggle"
-                              IsOn="{Binding ExitWhenMinecraftCloses, Mode=TwoWay}"
-                              Toggled="SettingsToggle_Toggled"/>
-              </Grid>
-
-              <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
-
-              <Grid ColumnSpacing="20">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="4">
-                  <TextBlock Text="Populate Lunar account manager"
-                             FontSize="16" FontWeight="SemiBold"/>
-                  <TextBlock Text="When enabled, Lunar Cookies writes your Microsoft accounts into Lunar Client's local accounts.json using Lunar's own file format (including refresh tokens). Lunar only reads that file at startup, so fully close Lunar and relaunch it afterward. Cookie-only accounts without a refresh token may still be rejected. Off by default."
-                             TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
-                </StackPanel>
-                <ToggleSwitch Grid.Column="1" x:Name="PopulateLunarAccountManagerToggle"
-                              IsOn="{Binding PopulateLunarAccountManager, Mode=TwoWay}"
-                              Toggled="SettingsToggle_Toggled"/>
-              </Grid>
-
-              <Rectangle Height="1" Fill="{ThemeResource CardBorderBrush}"/>
-
-              <Grid ColumnSpacing="20">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Spacing="4">
-                  <TextBlock Text="Auto-unlock Lunar cosmetics on connect"
-                             FontSize="16" FontWeight="SemiBold"/>
-                  <TextBlock Text="Automatically patch Lunar Client cosmetics, emotes, badges, and sprays as soon as the session bridge connects to Minecraft."
-                             TextWrapping="Wrap" Foreground="{ThemeResource SecondaryTextBrush}"/>
-                </StackPanel>
-                <ToggleSwitch Grid.Column="1" x:Name="AutoUnlockCosmeticsToggle"
-                              IsOn="{Binding AutoUnlockCosmetics, Mode=TwoWay}"
-                              Toggled="SettingsToggle_Toggled"/>
-              </Grid>
+              </Border>
             </StackPanel>
-          </Border>
+          </ScrollViewer>
         </Grid>
       </Grid>
     </NavigationView>

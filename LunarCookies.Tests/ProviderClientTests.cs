@@ -548,6 +548,7 @@ internal static class ProviderClientTests
             var original = new AppSettings
             {
                 MinimizeToTray = false,
+                ShowCosmeticsTab = true,
                 LocaltsApiKey = "localts-test-key-123",
                 RaveAltsApiKey = "ravealts-test-key-456"
             };
@@ -555,6 +556,7 @@ internal static class ProviderClientTests
             Assert(original.LocaltsApiKey == "localts-test-key-123");
             AppSettings loaded = store.Load();
             Assert(!loaded.MinimizeToTray);
+            Assert(loaded.ShowCosmeticsTab);
             Assert(loaded.LocaltsApiKey == "localts-test-key-123");
             Assert(loaded.RaveAltsApiKey == "ravealts-test-key-456");
 

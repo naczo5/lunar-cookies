@@ -108,6 +108,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private string _cosmeticsStatus = "Ready to patch";
     private string _cosmeticsDetails = "Unlock every cloak, wing, emote, badge, and spray on Lunar Client.";
     private bool _autoUnlockCosmetics;
+    private bool _showCosmeticsTab;
 
     private string _skinPath = "";
     private string _skinStatus = "";
@@ -220,6 +221,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string CosmeticsStatus { get => _cosmeticsStatus; set => SetField(ref _cosmeticsStatus, value); }
     public string CosmeticsDetails { get => _cosmeticsDetails; set => SetField(ref _cosmeticsDetails, value); }
     public bool AutoUnlockCosmetics { get => _autoUnlockCosmetics; set => SetField(ref _autoUnlockCosmetics, value); }
+    public bool ShowCosmeticsTab
+    {
+        get => _showCosmeticsTab;
+        set
+        {
+            if (SetField(ref _showCosmeticsTab, value))
+                OnPropertyChanged(nameof(CosmeticsTabVisibility));
+        }
+    }
+    public Visibility CosmeticsTabVisibility => ShowCosmeticsTab ? Visibility.Visible : Visibility.Collapsed;
     public string CosmeticsBadgeText => IsCosmeticsUnlocked ? "Unlocked & Active" : "Ready";
 
     public string SkinPath
