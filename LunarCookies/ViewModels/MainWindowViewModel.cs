@@ -32,7 +32,7 @@ public sealed class AccountCardViewModel : INotifyPropertyChanged
         }
     }
 
-    public string SourceLabel => Account.IsOffline ? "Cracked" : Account.HasRefresh ? "Localts" : "Cookie";
+    public string SourceLabel => Account.SourceLabel;
     public string LastUsedLabel => Account.LastUsedAt is { } used
         ? $"Used {FormatRelative(used)}"
         : $"Added {FormatRelative(Account.AddedAt)}";
@@ -108,6 +108,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private string _cosmeticsStatus = "Ready to patch";
     private string _cosmeticsDetails = "Unlock every cloak, wing, emote, badge, and spray on Lunar Client.";
     private bool _autoUnlockCosmetics;
+    private bool _showCosmeticsTab;
 
     private string _skinPath = "";
     private string _skinStatus = "";
@@ -118,23 +119,35 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ObservableCollection<AccountCardViewModel> Accounts { get; } = new();
     public ObservableCollection<ServerCardViewModel> Servers { get; } = new();
 
-    public AccountCardViewModel? SelectedAccount
+    public AccountCardViewModel? SelectedAccount => _selectedAccount;
+    public int SelectionCount { get; private set; }
+    public string SelectionSummary => SelectionCount == 0 ? "Ctrl / Shift to select" : $"{SelectionCount} selected";
+    public string DeleteAccountLabel => SelectionCount > 1 ? $"Delete ({SelectionCount})" : "Delete";
+    public Visibility MicrosoftSignInVisibility => MicrosoftSignIn.IsAvailable ? Visibility.Visible : Visibility.Collapsed;
+    public string UseAccountLabel => MicrosoftSignIn.IsAvailable && SelectedAccount?.Account.NeedsSignIn == true
+        ? "Sign in" : "Use account";
+
+    public void SetAccountSelection(IEnumerable<AccountCardViewModel> selected)
     {
-        get => _selectedAccount;
-        set
+        var cards = selected.ToHashSet();
+        foreach (var card in Accounts) card.IsSelected = cards.Contains(card);
+        SelectionCount = cards.Count;
+        string? previousId = _selectedAccount?.Id;
+        var single = cards.Count == 1 ? cards.Single() : null;
+        if (SetField(ref _selectedAccount, single, nameof(SelectedAccount)))
         {
-            if (SetField(ref _selectedAccount, value))
+            NewNickname = single?.Name ?? "";
+            if (!string.Equals(previousId, single?.Id, StringComparison.Ordinal))
             {
-                foreach (AccountCardViewModel account in Accounts)
-                    account.IsSelected = ReferenceEquals(account, value);
-                if (value != null && string.IsNullOrWhiteSpace(NewNickname))
-                {
-                    NewNickname = value.Name;
-                }
-                OnPropertyChanged(nameof(SelectedAccountNote));
-                RaiseCommandState();
+                NicknameStatus = "";
+                SkinStatus = "";
             }
+            OnPropertyChanged(nameof(SelectedAccountNote));
         }
+        OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(DeleteAccountLabel));
+        OnPropertyChanged(nameof(UseAccountLabel));
+        RaiseCommandState();
     }
 
     public ServerCardViewModel? SelectedServer
@@ -208,6 +221,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string CosmeticsStatus { get => _cosmeticsStatus; set => SetField(ref _cosmeticsStatus, value); }
     public string CosmeticsDetails { get => _cosmeticsDetails; set => SetField(ref _cosmeticsDetails, value); }
     public bool AutoUnlockCosmetics { get => _autoUnlockCosmetics; set => SetField(ref _autoUnlockCosmetics, value); }
+    public bool ShowCosmeticsTab
+    {
+        get => _showCosmeticsTab;
+        set
+        {
+            if (SetField(ref _showCosmeticsTab, value))
+                OnPropertyChanged(nameof(CosmeticsTabVisibility));
+        }
+    }
+    public Visibility CosmeticsTabVisibility => ShowCosmeticsTab ? Visibility.Visible : Visibility.Collapsed;
     public string CosmeticsBadgeText => IsCosmeticsUnlocked ? "Unlocked & Active" : "Ready";
 
     public string SkinPath
@@ -269,6 +292,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             if (SelectedAccount == null)
                 return "No account selected. Please choose an account to manage.";
+            if (SelectedAccount.Account.IsSessionExpired)
+                return MicrosoftSignIn.IsAvailable
+                    ? "Microsoft session expired. Select this account on Accounts and click Sign in to renew it."
+                    : "Microsoft session expired. Browser sign-in is unavailable in this build.";
+            if (SelectedAccount.Account.NeedsSignIn)
+                return MicrosoftSignIn.IsAvailable
+                    ? "Select this profile on Accounts and sign in with Microsoft to manage it."
+                    : "This profile has no saved session. Browser sign-in is unavailable in this build.";
+            if (SelectedAccount.Account.Source == "microsoft")
+                return MicrosoftSignIn.IsAvailable
+                    ? "Microsoft account. Sign in again when your Minecraft session expires."
+                    : "Microsoft account. Browser sign-in is unavailable in this build.";
             if (SelectedAccount.Account.IsOffline)
                 return "Cracked (offline) account: nicknames can be updated instantly with automatic offline UUID derivation. Mojang skin upload requires an online Microsoft account.";
             if (SelectedAccount.Account.HasRefresh)
@@ -278,8 +313,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     }
 
     public bool IsNotBusy => !IsBusy;
-    public bool CanUseAccount => !IsBusy && SelectedAccount != null;
-    public bool CanDeleteAccount => !IsBusy && SelectedAccount != null;
+    public bool CanUseAccount => !IsBusy && SelectedAccount != null
+        && (!SelectedAccount.Account.NeedsSignIn || MicrosoftSignIn.IsAvailable);
+    public bool CanDeleteAccount => !IsBusy && SelectionCount > 0;
     public bool CanRestore => !IsBusy && IsConnected;
     public bool CanDisconnect => !IsBusy && IsConnected;
     public bool CanPatchCosmetics => !IsBusy;
@@ -288,13 +324,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool CanDeleteServer => !IsBusy && SelectedServer != null;
     public bool HasServers => Servers.Count > 0;
 
-    public bool CanManageProfile => !IsBusy && SelectedAccount != null;
-    public bool CanApplySkin => !IsBusy && SelectedAccount != null && !string.IsNullOrWhiteSpace(SkinPath) && !SelectedAccount.Account.IsOffline;
-    public bool CanApplyNickname => !IsBusy && SelectedAccount != null && !string.IsNullOrWhiteSpace(NewNickname);
+    public bool CanManageProfile => !IsBusy && SelectedAccount is { Account.NeedsSignIn: false };
+    public bool CanApplySkin => CanManageProfile && SelectedAccount != null && !string.IsNullOrWhiteSpace(SkinPath) && !SelectedAccount.Account.IsOffline;
+    public bool CanApplyNickname => CanManageProfile && !string.IsNullOrWhiteSpace(NewNickname);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public void ReplaceAccounts(IEnumerable<StoredAccount> accounts, string? selectedId, string? currentUuid)
+    public void ReplaceAccounts(IEnumerable<StoredAccount> accounts, string? currentUuid)
     {
         Accounts.Clear();
         foreach (StoredAccount account in accounts
@@ -307,7 +343,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             });
         }
 
-        SelectedAccount = Accounts.FirstOrDefault(a => a.Id == selectedId);
+        SetAccountSelection(Array.Empty<AccountCardViewModel>());
         OnPropertyChanged(nameof(HasAccounts));
         OnPropertyChanged(nameof(SelectedAccountNote));
     }

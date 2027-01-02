@@ -230,32 +230,44 @@ public static class CookieAuth
     private static string PadBase64(string value) =>
         value.PadRight(value.Length + ((4 - value.Length % 4) % 4), '=');
 
-    private static void ThrowIfMcaExpired(string token)
+    internal static bool IsMcaExpired(string? token) =>
+        TryGetMcaExpiry(token, out DateTimeOffset expiry)
+        && DateTimeOffset.UtcNow > expiry.AddMinutes(1);
+
+    private static bool TryGetMcaExpiry(string? token, out DateTimeOffset expiry)
     {
+        expiry = default;
+        if (string.IsNullOrWhiteSpace(token))
+            return false;
         try
         {
             string[] parts = token.Split('.');
             if (parts.Length != 3)
-                return;
+                return false;
             byte[] bytes = Convert.FromBase64String(PadBase64(parts[1].Replace('-', '+').Replace('_', '/')));
             using var doc = JsonDocument.Parse(bytes);
-            if (!doc.RootElement.TryGetProperty("exp", out var exp))
-                return;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("exp", out var exp))
+                return false;
             long seconds = exp.ValueKind == JsonValueKind.Number
                 ? exp.GetInt64()
                 : long.Parse(exp.GetString() ?? "");
-            var expiry = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            if (DateTimeOffset.UtcNow > expiry.AddMinutes(1))
-                throw new CookieAuthException(
-                    $"Minecraft access token expired on {expiry:yyyy-MM-dd HH:mm} UTC. Re-export a fresh token file — access tokens last ~24h and cannot be refreshed.");
-        }
-        catch (CookieAuthException)
-        {
-            throw;
+            expiry = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            return true;
         }
         catch
         {
-            // If expiry can't be read, let the profile lookup decide.
+            return false;
+        }
+    }
+
+    private static void ThrowIfMcaExpired(string token)
+    {
+        if (TryGetMcaExpiry(token, out DateTimeOffset expiry)
+            && DateTimeOffset.UtcNow > expiry.AddMinutes(1))
+        {
+            throw new CookieAuthException(
+                $"Minecraft access token expired on {expiry:yyyy-MM-dd HH:mm} UTC. Re-export a fresh token file — access tokens last ~24h and cannot be refreshed.");
         }
     }
 
@@ -326,7 +338,7 @@ public static class CookieAuth
         return new MinecraftProfile(name, uuid, mca);
     }
 
-    private static async Task<MinecraftProfile> ProfileFromMsaAsync(string msa, string ticketPrefix, CancellationToken ct)
+    internal static async Task<MinecraftProfile> ProfileFromMsaAsync(string msa, string ticketPrefix, CancellationToken ct)
     {
         string mca = await MsaToMcaAsync(msa, ticketPrefix, ct).ConfigureAwait(false);
         return await ProfileFromMcaAsync(mca, ct).ConfigureAwait(false);

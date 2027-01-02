@@ -45,8 +45,17 @@ jobs:
       - name: Run automated test suite
         run: dotnet run --project LunarCookies.Tests/LunarCookies.Tests.csproj --configuration Release
 
+      - name: Run Java 8 compatibility test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force JavaHelper/out | Out-Null
+          javac -source 1.8 -target 1.8 -d JavaHelper/out JavaHelper/SessionSwitcher.java JavaHelper/SessionSwitcherCompatibilityTest.java JavaHelper/test/PolyPlusLobbyScreen.java
+          java -cp JavaHelper/out com.lunarcookies.SessionSwitcherCompatibilityTest
+
       - name: Build switcher.dll and publish WinUI 3 executable
         shell: cmd
+        env:
+          LUNARCOOKIES_MICROSOFT_CLIENT_ID: ${{ vars.LUNARCOOKIES_MICROSOFT_CLIENT_ID }}
         run: |
           call build_dll.bat
           if errorlevel 1 exit /b 1

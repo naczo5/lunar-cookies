@@ -135,6 +135,28 @@ public static class ProfileManager
         return details;
     }
 
+    public static async Task<bool> CanChangeNameAsync(StoredAccount account, AccountStore store, CancellationToken ct)
+    {
+        if (account.IsOffline) return true;
+        string token = await GetValidTokenAsync(account, store, ct).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.minecraftservices.com/minecraft/profile/namechange");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Could not check name changes (HTTP {(int)response.StatusCode}).");
+        return ReadNameEligibility(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+    }
+
+    internal static bool ReadNameEligibility(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object
+            && doc.RootElement.TryGetProperty("nameChangeAllowed", out var allowed)
+            && allowed.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            return allowed.GetBoolean();
+        throw new InvalidDataException("Minecraft did not report name-change eligibility.");
+    }
+
     /// <summary>
     /// Changes the Minecraft username via Mojang's API (for Microsoft accounts) or locally (for offline/cracked accounts).
     /// </summary>
@@ -153,9 +175,11 @@ public static class ProfileManager
 
         if (account.IsOffline)
         {
-            account.Name = trimmed;
-            account.Uuid = OfflineAccount.ComputeOfflineUuid(trimmed).Replace("-", "", StringComparison.Ordinal);
-            store.Save();
+            string newId = OfflineAccount.ComputeOfflineUuid(trimmed).Replace("-", "", StringComparison.Ordinal);
+            if (store.Accounts.Any(other => other.Id != account.Id && other.IsOffline
+                && other.Uuid.Replace("-", "").Equals(newId, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("An offline account already uses that name.");
+            store.UpdateName(account, trimmed, newId);
             return;
         }
 
@@ -170,8 +194,7 @@ public static class ProfileManager
         int code = (int)resp.StatusCode;
         if (code == 200)
         {
-            account.Name = trimmed;
-            store.Save();
+            store.UpdateName(account, trimmed);
             return;
         }
 

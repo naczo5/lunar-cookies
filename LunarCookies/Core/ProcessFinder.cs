@@ -1,11 +1,11 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace LunarCookies.Core;
 
 /// <summary>
 /// Finds a Minecraft JVM without ever falling back to an unrelated Java window.
-/// Client and loader names deliberately do not affect compatibility: Forge,
-/// Fabric, Lunar and vanilla all eventually present a Minecraft game window.
+/// Check the JVM executable and Minecraft window title or installation path separately.
 /// </summary>
 public static class ProcessFinder
 {
@@ -19,14 +19,30 @@ public static class ProcessFinder
         ".lunarclient", "lunarclient", ".minecraft", "minecraft"
     };
 
+    private static readonly Regex OneClientVersionTitle = new(
+        @"^OneClient\s+v?\d+\.\d+(?:\.\d+)*(?:-[A-Za-z0-9._-]+)?(?:\*|\s*-\s*.*)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static IReadOnlyList<Process> FindMinecraftProcesses()
     {
-        return Process.GetProcesses()
-            .Where(IsJavaProcess)
-            .Select(p => new { Proc = p, Score = Score(p) })
-            .Where(x => x.Score >= 100)
+        var matches = new List<(Process Proc, int Score, DateTime Start)>();
+        foreach (Process p in Process.GetProcesses())
+        {
+            if (IsJavaProcess(p))
+            {
+                int score = Score(p);
+                if (score >= 100)
+                {
+                    matches.Add((p, score, SafeStartTime(p)));
+                    continue;
+                }
+            }
+            try { p.Dispose(); } catch { }
+        }
+
+        return matches
             .OrderByDescending(x => x.Score)
-            .ThenByDescending(x => SafeStartTime(x.Proc))
+            .ThenByDescending(x => x.Start)
             .Select(x => x.Proc)
             .ToList();
     }
@@ -34,7 +50,13 @@ public static class ProcessFinder
     public static Process? FindMinecraftProcess()
     {
         IReadOnlyList<Process> matches = FindMinecraftProcesses();
-        return matches.Count == 1 ? matches[0] : null;
+        if (matches.Count == 1)
+            return matches[0];
+        foreach (Process p in matches)
+        {
+            try { p.Dispose(); } catch { }
+        }
+        return null;
     }
 
     // Kept for source compatibility with older callers.
@@ -44,8 +66,7 @@ public static class ProcessFinder
     {
         try
         {
-            return p.ProcessName.Equals("javaw", StringComparison.OrdinalIgnoreCase)
-                || p.ProcessName.Equals("java", StringComparison.OrdinalIgnoreCase);
+            return IsJavaExecutable(p.ProcessName);
         }
         catch
         {
@@ -53,17 +74,31 @@ public static class ProcessFinder
         }
     }
 
+    // OneLauncher uses the legacygl copies on older Intel GPUs. Keep the
+    // normal Minecraft title/path checks and exclude the native launcher.
+    internal static bool IsJavaExecutable(string name) =>
+        name.Equals("javaw", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("java", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("javaw-legacygl", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("java-legacygl", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsGameTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return false;
+        if (StrongTitleKeywords.Any(keyword => title.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        // PolyPlus omits the Minecraft suffix when the game version is unavailable.
+        string trimmed = title.Trim();
+        return trimmed.Equals("OneClient", StringComparison.OrdinalIgnoreCase)
+            || OneClientVersionTitle.IsMatch(trimmed);
+    }
+
     private static int Score(Process p)
     {
         int score = 0;
-        string title = "";
-        try { title = p.MainWindowTitle ?? ""; } catch { /* process may exit */ }
-
-        foreach (string keyword in StrongTitleKeywords)
-        {
-            if (title.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                score += 100;
-        }
+        try { if (IsGameTitle(p.MainWindowTitle)) score += 100; } catch { /* process may exit */ }
 
         try
         {
@@ -102,8 +137,12 @@ public static class ProcessFinder
     public static string Describe(Process? p)
     {
         if (p == null) return "none";
+        int pid = 0;
+        string name = "unknown";
         string title = "";
+        try { pid = p.Id; } catch { /* process may exit */ }
+        try { name = p.ProcessName; } catch { /* process may exit */ }
         try { title = p.MainWindowTitle; } catch { /* process may exit */ }
-        return $"PID {p.Id} ({p.ProcessName}) '{title}'";
+        return $"PID {pid} ({name}) '{title}'";
     }
 }

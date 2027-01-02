@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
     private bool _trayHintShown;
     private bool _isShuttingDown;
     private bool _settingsReady;
+    private bool _dialogOpen;
     private int _missingMinecraftChecks;
     private int? _trackedMinecraftPid;
 
@@ -51,12 +52,22 @@ public sealed partial class MainWindow : Window
         ViewModel.ExitWhenMinecraftCloses = _settings.ExitWhenMinecraftCloses;
         ViewModel.PopulateLunarAccountManager = _settings.PopulateLunarAccountManager;
         ViewModel.AutoUnlockCosmetics = _settings.AutoUnlockCosmetics;
+        ViewModel.ShowCosmeticsTab = _settings.ShowCosmeticsTab;
+        ShowCosmeticsTabCheckBox.IsChecked = _settings.ShowCosmeticsTab;
         ConfigureWindow();
         ConfigureTrayIcon();
 
         MainNavigation.SelectedItem = AccountsNavigationItem;
         ReloadAccounts();
+        if (_store.LoadFailed)
+        {
+            Log("Warning: saved accounts.json could not be loaded. Restore or fix the file before making changes.");
+            ShowNotice("Saved accounts could not be loaded",
+                "accounts.json appears damaged or unreadable. Restore the file before importing or editing accounts.",
+                InfoBarSeverity.Error);
+        }
         ReloadServers();
+        InitializeProviders();
         _lunarWasRunning = RefreshProcessStatus();
         _minecraftMonitor.Tick += MinecraftMonitor_Tick;
         _minecraftMonitor.Start();
@@ -95,15 +106,6 @@ public sealed partial class MainWindow : Window
         _trayIcon.ExitRequested += () => DispatcherQueue.TryEnqueue(ShutdownApplication);
     }
 
-    private void ReloadAccounts(string? selectId = null)
-    {
-        string? selectedId = selectId ?? ViewModel.SelectedAccount?.Id;
-        ViewModel.ReplaceAccounts(_store.Accounts, selectedId, _currentSessionUuid);
-        EmptyAccountsState.Visibility = ViewModel.HasAccounts ? Visibility.Collapsed : Visibility.Visible;
-        AccountGrid.Visibility = ViewModel.HasAccounts ? Visibility.Visible : Visibility.Collapsed;
-        ResizeAccountCards(AccountGrid.ActualWidth);
-    }
-
     private void ReloadServers(string? selectId = null)
     {
         string? selectedId = selectId ?? ViewModel.SelectedServer?.Id;
@@ -115,16 +117,28 @@ public sealed partial class MainWindow : Window
     private bool RefreshProcessStatus(bool updateTrackedProcess = true)
     {
         IReadOnlyList<Process> matches = ProcessFinder.FindMinecraftProcesses();
-        Process? process = matches.Count == 1 ? matches[0] : null;
-        ViewModel.ProcessStatus = matches.Count switch
+        try
         {
-            0 => "Supported Minecraft process not detected.",
-            1 => ProcessFinder.Describe(process),
-            _ => $"{matches.Count} Minecraft clients detected; close all but the target."
-        };
-        if (process != null && updateTrackedProcess)
-            _trackedMinecraftPid = process.Id;
-        return matches.Count > 0;
+            Process? process = matches.Count == 1 ? matches[0] : null;
+            ViewModel.ProcessStatus = matches.Count switch
+            {
+                0 => "Supported Minecraft process not detected.",
+                1 => ProcessFinder.Describe(process),
+                _ => $"{matches.Count} Minecraft clients detected; close all but the target."
+            };
+            if (process != null && updateTrackedProcess)
+            {
+                try { _trackedMinecraftPid = process.Id; } catch { }
+            }
+            return matches.Count > 0;
+        }
+        finally
+        {
+            foreach (Process p in matches)
+            {
+                try { p.Dispose(); } catch { }
+            }
+        }
     }
 
     private void Log(string message)
@@ -142,6 +156,27 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         ViewModel.IsBusy = busy;
+        UpdateProviderUi();
+    }
+
+    private async Task<ContentDialogResult> TryShowDialogAsync(ContentDialog dialog)
+    {
+        if (_dialogOpen || _isShuttingDown)
+            return ContentDialogResult.None;
+        _dialogOpen = true;
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            Log($"Dialog could not be displayed: {ex.Message}");
+            return ContentDialogResult.None;
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
     }
 
     private void ShowNotice(string title, string message, InfoBarSeverity severity)
@@ -157,16 +192,22 @@ public sealed partial class MainWindow : Window
         string? tag = (args.SelectedItemContainer as NavigationViewItem)?.Tag?.ToString();
         bool accounts = tag == "accounts" || string.IsNullOrEmpty(tag);
         bool servers = tag == "servers";
+        bool providers = tag == "providers";
         bool cosmetics = tag == "cosmetics";
         bool accountSettings = tag == "accountSettings";
         bool injection = tag == "injection";
         AccountsPage.Visibility = accounts ? Visibility.Visible : Visibility.Collapsed;
         ServersPage.Visibility = servers ? Visibility.Visible : Visibility.Collapsed;
+        ProvidersPage.Visibility = providers ? Visibility.Visible : Visibility.Collapsed;
         CosmeticsPage.Visibility = cosmetics ? Visibility.Visible : Visibility.Collapsed;
         AccountSettingsPage.Visibility = accountSettings ? Visibility.Visible : Visibility.Collapsed;
         InjectionPage.Visibility = injection ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
 
+        if (providers)
+            UpdateProviderUi();
+        else
+            StopRaveAltsPolling();
         if (cosmetics && _injector.Bridge.IsConnected)
             _ = RefreshCosmeticsStatusAsync();
         if (injection)
@@ -281,6 +322,12 @@ public sealed partial class MainWindow : Window
             return;
 
         StoredAccount account = selected.Account;
+        if (account.NeedsSignIn)
+        {
+            await SignInWithMicrosoftAsync(account);
+            return;
+        }
+
         await RunBusyAsync(async () =>
         {
             if (!_injector.Bridge.IsConnected)
@@ -361,7 +408,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                Log($"Switched to {result.Username}. Join from the Servers tab, or open multiplayer in Lunar.");
+                Log($"Switched to {result.Username}. Join from the Servers tab, or open multiplayer in Minecraft.");
                 ShowNotice("Account ready", $"Minecraft is now using {result.Username}.", InfoBarSeverity.Success);
             }
             TryPopulateLunarAccount(profile, setActive: true);
@@ -396,36 +443,8 @@ public sealed partial class MainWindow : Window
             _currentSessionUuid = result.Uuid;
             await RefreshSessionUiAsync();
             Log($"Restored launch session: {result.Username}");
-            ShowNotice("Launch account restored", $"Lunar is now using {result.Username}.", InfoBarSeverity.Success);
+            ShowNotice("Launch account restored", $"Minecraft is now using {result.Username}.", InfoBarSeverity.Success);
         });
-    }
-
-    private async void Delete_Click(object sender, RoutedEventArgs e)
-    {
-        if (ViewModel.IsBusy || ViewModel.SelectedAccount is not { } selected)
-            return;
-
-        int oldIndex = ViewModel.Accounts.IndexOf(selected);
-        ContentDialog dialog = new()
-        {
-            XamlRoot = RootLayout.XamlRoot,
-            Title = $"Delete {selected.Name}?",
-            Content = "This removes the saved credentials only. It does not change the account currently active in Lunar Client.",
-            PrimaryButtonText = "Delete",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-            return;
-
-        string name = selected.Name;
-        _store.Remove(selected.Id);
-        ReloadAccounts();
-        if (ViewModel.Accounts.Count > 0)
-            ViewModel.SelectedAccount = ViewModel.Accounts[Math.Min(oldIndex, ViewModel.Accounts.Count - 1)];
-        Log($"Removed saved account {name}");
-        ShowNotice("Account removed", $"{name} was removed from saved accounts.", InfoBarSeverity.Success);
     }
 
     private void RootLayout_DragEnter(object sender, DragEventArgs e) =>
@@ -472,6 +491,12 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             ShowNotice("Unable to read dropped files", ex.Message, InfoBarSeverity.Error);
+            return;
+        }
+
+        if (items.Any(item => item is StorageFolder || IsProfileList(item.Name)))
+        {
+            await ImportProfilePathsAsync(items.Select(item => item.Path).ToArray());
             return;
         }
 
@@ -533,6 +558,11 @@ public sealed partial class MainWindow : Window
         if (file == null)
             return;
 
+        if (IsProfileList(file.Name))
+        {
+            await ImportProfilePathsAsync(new[] { file.Path });
+            return;
+        }
         try
         {
             string text = await FileIO.ReadTextAsync(file);
@@ -582,7 +612,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        ContentDialogResult result = await dialog.ShowAsync();
+        ContentDialogResult result = await TryShowDialogAsync(dialog);
         string text = input.Text ?? "";
         input.Text = "";
         if (result == ContentDialogResult.Primary)
@@ -623,7 +653,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        ContentDialogResult dialogResult = await dialog.ShowAsync();
+        ContentDialogResult dialogResult = await TryShowDialogAsync(dialog);
         if (dialogResult != ContentDialogResult.Primary)
             return;
 
@@ -874,7 +904,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary)
             return;
 
         string addressText = addressBox.Text ?? "";
@@ -1059,6 +1089,7 @@ public sealed partial class MainWindow : Window
         _settings.ExitWhenMinecraftCloses = ViewModel.ExitWhenMinecraftCloses;
         _settings.PopulateLunarAccountManager = ViewModel.PopulateLunarAccountManager;
         _settings.AutoUnlockCosmetics = ViewModel.AutoUnlockCosmetics;
+        _settings.ShowCosmeticsTab = ViewModel.ShowCosmeticsTab;
         try
         {
             _settingsStore.Save(_settings);
@@ -1072,6 +1103,26 @@ public sealed partial class MainWindow : Window
 
         if (populateNow)
             TryPopulateAllLunarAccounts();
+    }
+
+    private void ShowCosmeticsTabCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_settingsReady)
+            return;
+        bool enabled = ShowCosmeticsTabCheckBox.IsChecked == true;
+        ViewModel.ShowCosmeticsTab = enabled;
+        _settings.ShowCosmeticsTab = enabled;
+        if (!enabled && ReferenceEquals(MainNavigation.SelectedItem, CosmeticsNavigationItem))
+            MainNavigation.SelectedItem = AccountsNavigationItem;
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            Log($"Unable to save settings: {ex.Message}");
+            ShowNotice("Settings not saved", ex.Message, InfoBarSeverity.Warning);
+        }
     }
 
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
@@ -1463,6 +1514,7 @@ public sealed partial class MainWindow : Window
 
         StoredAccount account = ViewModel.SelectedAccount.Account;
         string oldName = account.Name;
+        bool wasActive = SameUuid(account.Uuid, _currentSessionUuid);
 
         await RunBusyAsync(async () =>
         {
@@ -1481,7 +1533,7 @@ public sealed partial class MainWindow : Window
 
                 ReloadAccounts(account.Id);
 
-                if (SameUuid(account.Uuid, _currentSessionUuid) && _injector.Bridge.IsConnected)
+                if (wasActive && _injector.Bridge.IsConnected)
                 {
                     try
                     {
@@ -1519,6 +1571,7 @@ public sealed partial class MainWindow : Window
     {
         _isShuttingDown = true;
         _minecraftMonitor.Stop();
+        StopProviderPollingOnClose();
         _lifetime.Cancel();
         _injector.Disconnect();
         if (_trayIcon != null)
@@ -1526,6 +1579,7 @@ public sealed partial class MainWindow : Window
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+        _providerHttpHandler.Dispose();
         _lifetime.Dispose();
     }
 }

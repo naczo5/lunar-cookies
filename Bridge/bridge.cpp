@@ -228,7 +228,9 @@ static bool DiscoverClassLoaderCandidates(JNIEnv* env) {
             // Tier 1: session/user class.
             else if (strcmp(sig, "Lnet/minecraft/util/Session;") == 0
                 || strcmp(sig, "Lnet/minecraft/client/session/Session;") == 0
+                || strcmp(sig, "Lnet/minecraft/client/Session;") == 0
                 || strcmp(sig, "Lnet/minecraft/client/User;") == 0
+                || strcmp(sig, "Lnet/minecraft/unmapped/C_87604186;") == 0
                 || strcmp(sig, "Lnet/minecraft/class_320;") == 0
                 || strcmp(sig, "Lavm;") == 0
                 || strcmp(sig, "Lbhl;") == 0
@@ -239,6 +241,7 @@ static bool DiscoverClassLoaderCandidates(JNIEnv* env) {
             // Lunar internals) — kept as last-resort candidates only.
             else if (strstr(sig, "ConnectScreen;")
                 || strstr(sig, "GuiConnecting;")
+                || strcmp(sig, "Lnet/minecraft/unmapped/C_43496149;") == 0
                 || strcmp(sig, "Lawz;") == 0
                 || strstr(sig, "com/mojang/authlib")
                 || strstr(sig, "com/moonsworth/lunar")) {
@@ -314,7 +317,9 @@ static void DiscoverClassHints(JNIEnv* env, jvmtiEnv* jvmti) {
             }
             if (strcmp(sig, "Lnet/minecraft/util/Session;") == 0
                 || strcmp(sig, "Lnet/minecraft/client/session/Session;") == 0
+                || strcmp(sig, "Lnet/minecraft/client/Session;") == 0
                 || strcmp(sig, "Lnet/minecraft/client/User;") == 0
+                || strcmp(sig, "Lnet/minecraft/unmapped/C_87604186;") == 0
                 || strcmp(sig, "Lnet/minecraft/class_320;") == 0
                 || strcmp(sig, "Lavm;") == 0
                 || strcmp(sig, "Lbhl;") == 0
@@ -327,6 +332,7 @@ static void DiscoverClassHints(JNIEnv* env, jvmtiEnv* jvmti) {
             if (strstr(sig, "ConnectScreen;")
                 || strstr(sig, "GuiConnecting;")
                 || strcmp(sig, "Lnet/minecraft/class_412;") == 0
+                || strcmp(sig, "Lnet/minecraft/unmapped/C_43496149;") == 0
                 || strcmp(sig, "Lawz;") == 0) {
                 std::string s(sig + 1);
                 if (!s.empty() && s.back() == ';') s.pop_back();
