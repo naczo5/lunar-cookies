@@ -21,6 +21,9 @@ internal static class ProviderClientTests
         yield return ("RaveAlts payload extraction and raw normalization", TestRaveAltsPayloads);
         yield return ("RaveAlts formatting and amount validation", TestRaveAltsFormatting);
         yield return ("RaveAlts client sends bearer header, purchase body and scrubs keys", TestRaveAltsHttpCompatibility);
+        yield return ("RaveAlts cancellation propagation and error scrubbing", TestRaveAltsCancellationAndScrubbing);
+        yield return ("Localts missing proof file, pagination and HTTP error mapping", TestLocaltsErrorsAndPagination);
+        yield return ("AppSettingsStore atomic save and secret round-trip", TestAppSettingsStore);
         yield return ("Provider delivered payloads parse as cookie/token accounts", TestProviderPayloadParsing);
     }
 
@@ -412,6 +415,8 @@ internal static class ProviderClientTests
     private static void TestRaveAltsHttpCompatibility()
     {
         string seenKey = "";
+        string seenScheme = "";
+        string seenAccountDataBody = "";
         var handler = new RecordingHandler(async request =>
         {
             string path = request.RequestUri!.PathAndQuery;
@@ -419,20 +424,28 @@ internal static class ProviderClientTests
                 return Json("""{"status":"success","stock":{"unban_cookies":2}}""");
             if (request.Method == HttpMethod.Get && path == "/alts/key-info")
             {
+                seenScheme = request.Headers.Authorization?.Scheme ?? "";
                 seenKey = request.Headers.Authorization?.Parameter ?? "";
-                return Json("""{"status":"success","available_credits":25,"request_summary":{"key_checked":"secret-key-123456789","timestamp":1}}""");
+                return Json("""{"status":"success","available_credits":25,"request_summary":{"key_checked":"rave-secret-key","timestamp":1}}""");
             }
             if (request.Method == HttpMethod.Post && path == "/alts/purchase")
             {
+                seenScheme = request.Headers.Authorization?.Scheme ?? "";
                 seenKey = request.Headers.Authorization?.Parameter ?? "";
                 string body = await request.Content!.ReadAsStringAsync();
-                Assert(body.Contains("\"account_type\":\"unban_cookies\"") && body.Contains("\"amount\":2"));
+                using JsonDocument bodyDoc = JsonDocument.Parse(body);
+                JsonElement userReq = bodyDoc.RootElement.GetProperty("user_request");
+                Assert(userReq.GetProperty("account_type").GetString() == "unban_cookies");
+                Assert(userReq.GetProperty("amount").GetInt32() == 2);
                 return Json("""{"status":"success","request_summary":{"order_id":"o1","account_type":"unban_cookies","amount":2,"credits_removed":10,"refunded":0},"accounts":[]}""");
             }
             if (request.Method == HttpMethod.Get && path == "/alts/history?limit=5")
                 return Json("""{"status":"success","history":[]}""");
             if (request.Method == HttpMethod.Post && path == "/alts/purchase/get-account-data")
+            {
+                seenAccountDataBody = await request.Content!.ReadAsStringAsync();
                 return Json("""{"status":"error","error_type":"not_found","message":"No cached data"}""");
+            }
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
@@ -443,8 +456,9 @@ internal static class ProviderClientTests
 
         using var client = new RaveAltsClient("rave-secret-key", "https://ravealts.com/alts", handler);
         RaveAltsKeyInfo info = client.GetKeyInfoAsync().GetAwaiter().GetResult();
-        Assert(seenKey == "rave-secret-key" && info.AvailableCredits == 25);
-        Assert(!info.KeyMasked.Contains("rave-secret-key"));
+        Assert(seenScheme == "Bearer" && seenKey == "rave-secret-key" && info.AvailableCredits == 25);
+        Assert(info.KeyMasked == "rav...key" && !info.KeyMasked.Contains("rave-secret-key"));
+        Assert(!info.ToString().Contains("rave-secret-key"));
         RaveAltsPurchaseResult purchase = client.PurchaseAsync("unban_cookies", 2).GetAwaiter().GetResult();
         Assert(purchase.OrderId == "o1" && purchase.Accounts.Count == 0);
         Assert(client.GetHistoryAsync(5).GetAwaiter().GetResult().Count == 0);
@@ -453,15 +467,105 @@ internal static class ProviderClientTests
         try { client.GetAccountDataAsync("missing@example.com").GetAwaiter().GetResult(); }
         catch (RaveAltsException ex) { notFound = ex; }
         Assert(notFound?.ErrorType == "not_found");
+        Assert(seenAccountDataBody.Contains("missing@example.com"));
 
-        // Network failure messages must never expose the API key.
-        var failing = new RecordingHandler(_ => throw new HttpRequestException("failed for rave-secret-key"));
+        // Network failure messages and inner exceptions must never expose the API key.
+        var failing = new RecordingHandler(_ => throw new HttpRequestException("outer error",
+            new InvalidOperationException("inner rave-secret-key")));
         using var failingClient = new RaveAltsClient("rave-secret-key", "https://ravealts.com/alts", failing);
         RaveAltsException? network = null;
         try { failingClient.GetKeyInfoAsync().GetAwaiter().GetResult(); }
         catch (RaveAltsException ex) { network = ex; }
         Assert(network != null && network.TranslationKey == "ias.error.ravealts.network");
-        Assert(!network!.Message.Contains("rave-secret-key") && network.Message.Contains("[redacted]"));
+        Assert(!network!.ToString().Contains("rave-secret-key"));
+    }
+
+    private static void TestRaveAltsCancellationAndScrubbing()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var slow = new RecordingHandler(_ => Task.FromCanceled<HttpResponseMessage>(cts.Token));
+        using var client = new RaveAltsClient("rave-secret-key", "https://ravealts.com/alts", slow);
+        AssertThrows<OperationCanceledException>(() => client.GetHistoryAsync(5, cts.Token).GetAwaiter().GetResult());
+
+        var echoing = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""{"status":"error","error_type":"invalid_input","message":"bad rave-secret-key M.C512_SECRET_TOKEN"}""",
+                Encoding.UTF8, "application/json")
+        }));
+        using var echoClient = new RaveAltsClient("rave-secret-key", "https://ravealts.com/alts", echoing);
+        RaveAltsException? echoed = null;
+        try { echoClient.GetKeyInfoAsync().GetAwaiter().GetResult(); }
+        catch (RaveAltsException ex) { echoed = ex; }
+        Assert(echoed != null);
+        Assert(!echoed!.ToString().Contains("rave-secret-key"));
+        Assert(!echoed.ToString().Contains("M.C512_SECRET_TOKEN"));
+        Assert(!ProviderStatus.FromThrowable(echoed, echoed.TranslationKey, echoed.Args).Describe().Contains("rave-secret-key"));
+    }
+
+    private static void TestLocaltsErrorsAndPagination()
+    {
+        int pagesRequested = 0;
+        var handler = new RecordingHandler(request =>
+        {
+            string path = request.RequestUri!.PathAndQuery;
+            if (path == "/v1/orders?page=0&size=100")
+            {
+                pagesRequested++;
+                return Task.FromResult(Json("""{"success":true,"orders":[{"id":"o1","productId":"p1","productType":"Text","timestamp":1}],"page":0,"size":1,"totalPages":2,"totalElements":2}"""));
+            }
+            if (path == "/v1/orders?page=1&size=100")
+            {
+                pagesRequested++;
+                return Task.FromResult(Json("""{"success":true,"orders":[{"id":"o2","productId":"p1","productType":"Text","timestamp":2}],"page":1,"size":1,"totalPages":2,"totalElements":2}"""));
+            }
+            if (path == "/v1/me")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+        });
+
+        using var client = new LocaltsClient("key", "https://localts.store/v1", handler);
+        List<LocaltsOrderSummary> all = client.ListAllOrdersAsync().GetAwaiter().GetResult();
+        Assert(all.Count == 2 && pagesRequested == 2);
+
+        LocaltsException? unauth = null;
+        try { client.GetMeAsync().GetAwaiter().GetResult(); }
+        catch (LocaltsException ex) { unauth = ex; }
+        Assert(unauth?.TranslationKey == "ias.error.localts.unauthorized");
+
+        // Missing proof file should fail fast rather than silently submitting without proof.
+        string missingPath = Path.Combine(Path.GetTempPath(), "nonexistent-proof-" + Guid.NewGuid().ToString("N") + ".png");
+        AssertThrows<LocaltsException>(() =>
+            client.RequestReplacementAsync("o1", "broken", 1, null, new[] { missingPath }).GetAwaiter().GetResult());
+    }
+
+    private static void TestAppSettingsStore()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lunar-settings-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new AppSettingsStore(dir);
+            var original = new AppSettings
+            {
+                MinimizeToTray = false,
+                LocaltsApiKey = "localts-test-key-123",
+                RaveAltsApiKey = "ravealts-test-key-456"
+            };
+            store.Save(original);
+            Assert(original.LocaltsApiKey == "localts-test-key-123");
+            AppSettings loaded = store.Load();
+            Assert(!loaded.MinimizeToTray);
+            Assert(loaded.LocaltsApiKey == "localts-test-key-123");
+            Assert(loaded.RaveAltsApiKey == "ravealts-test-key-456");
+
+            // Unreadable dpapi blobs must never leak ciphertext back as an API key.
+            Assert(SecretProtection.Unprotect("dpapi:v1:not-valid-base64!!!", "test") == "");
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static void TestProviderPayloadParsing()

@@ -25,19 +25,40 @@ internal static class ProfileImport
         int rejected = 0;
         var options = new EnumerationOptions { RecurseSubdirectories = false,
             AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden };
-        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var files = new List<string>();
+        void AddFile(string filePath)
+        {
+            string normalized;
+            try { normalized = Path.GetFullPath(filePath); }
+            catch (Exception) { rejected++; return; }
+            if (seenFiles.Add(normalized))
+            {
+                files.Add(normalized);
+                if (files.Count > 500) throw new InvalidDataException("Choose up to 500 profile files at once.");
+            }
+        }
+
         foreach (var path in paths)
         {
             ct.ThrowIfCancellationRequested();
             if (Directory.Exists(path))
             {
-                foreach (var entry in Directory.EnumerateFiles(path, "*", options).Where(IsListFile))
+                try
                 {
-                    files.Add(entry);
-                    if (files.Count > 500) throw new InvalidDataException("Choose up to 500 profile files at once.");
+                    foreach (var entry in Directory.EnumerateFiles(path, "*", options)
+                        .Where(IsListFile)
+                        .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                    {
+                        AddFile(entry);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    rejected++;
                 }
             }
-            else if (IsListFile(path)) files.Add(path);
+            else if (IsListFile(path)) AddFile(path);
             else rejected++;
         }
         if (files.Count > 500) throw new InvalidDataException("Choose up to 500 profile files at once.");
@@ -55,7 +76,7 @@ internal static class ProfileImport
                 profiles.AddRange(entries);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
-                    or JsonException or InvalidOperationException or DecoderFallbackException)
+                    or JsonException or InvalidOperationException or DecoderFallbackException or NotSupportedException)
             {
                 rejected++;
             }
@@ -101,26 +122,86 @@ internal static class ProfileImport
         {
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
+            bool unwrapped = false;
             if (root.ValueKind == JsonValueKind.Object &&
-                (root.TryGetProperty("accounts", out var items) || root.TryGetProperty("profiles", out items)))
+                (TryGetPropertyIgnoreCase(root, "accounts", out var items)
+                 || TryGetPropertyIgnoreCase(root, "profiles", out items)))
+            {
                 root = items;
+                unwrapped = true;
+            }
             if (root.ValueKind == JsonValueKind.Array)
+            {
                 foreach (var item in root.EnumerateArray()) Add(ReadJson(item));
+            }
+            else if (unwrapped && root.ValueKind == JsonValueKind.Object && IsObjectMap(root))
+            {
+                foreach (var prop in root.EnumerateObject()) Add(ReadJson(prop.Value));
+            }
             else
+            {
                 Add(ReadJson(root));
+            }
         }
         else
         {
             foreach (string line in text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             {
-                if (line.StartsWith('#') || line.Equals("name,uuid", StringComparison.OrdinalIgnoreCase)) continue;
-                string[] fields = line.Split(',', StringSplitOptions.TrimEntries);
+                if (line.StartsWith('#')) continue;
+                string[] fields = line.Split(',', StringSplitOptions.TrimEntries)
+                    .Select(UnquoteCsvField)
+                    .ToArray();
                 if (fields.Length > 2) throw new InvalidDataException("Expected one name or name,uuid per line.");
-                Add(Identity(fields[0], fields.ElementAtOrDefault(1), fields.Length == 1));
+                if (fields.Length == 2
+                    && fields[0].Equals("name", StringComparison.OrdinalIgnoreCase)
+                    && fields[1].Equals("uuid", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? uuid = fields.ElementAtOrDefault(1);
+                bool offline = fields.Length == 1 || string.IsNullOrWhiteSpace(uuid);
+                Add(Identity(fields[0], offline ? null : uuid, offline));
             }
         }
         if (result.Count == 0) throw new InvalidDataException("No profiles found.");
         return result;
+    }
+
+    private static string UnquoteCsvField(string field)
+    {
+        string trimmed = field.Trim();
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+            return trimmed[1..^1].Replace("\"\"", "\"").Trim();
+        return trimmed;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        if (obj.ValueKind == JsonValueKind.Object)
+        {
+            if (obj.TryGetProperty(name, out value))
+                return true;
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static bool IsObjectMap(JsonElement obj)
+    {
+        bool any = false;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            any = true;
+            if (prop.Value.ValueKind != JsonValueKind.Object)
+                return false;
+        }
+        return any;
     }
 
     private static ProfileIdentity ReadJson(JsonElement item)
@@ -128,11 +209,23 @@ internal static class ProfileImport
         if (item.ValueKind == JsonValueKind.String) return Identity(item.GetString()!, null, true);
         if (item.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Invalid profile entry.");
-        string? Value(string key) => item.TryGetProperty(key, out var value) ? value.GetString() : null;
+        string? ValueFrom(JsonElement obj, string key) =>
+            TryGetPropertyIgnoreCase(obj, key, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+        string? Value(string key) => ValueFrom(item, key);
+
+        string? name = Value("name") ?? Value("username");
         string? id = Value("uuid") ?? Value("id");
-        string? kind = (Value("source") ?? Value("type"))?.ToLowerInvariant();
-        bool offline = kind == "offline" || (kind == null && id == null && item.EnumerateObject().Count() == 1);
-        return Identity(Value("name") ?? Value("username") ?? "", id, offline);
+        if (TryGetPropertyIgnoreCase(item, "minecraftProfile", out var mcProfile)
+            && mcProfile.ValueKind == JsonValueKind.Object)
+        {
+            name ??= ValueFrom(mcProfile, "name");
+            id ??= ValueFrom(mcProfile, "id") ?? ValueFrom(mcProfile, "uuid");
+        }
+        string? kind = (Value("source") ?? Value("type"))?.Trim().ToLowerInvariant();
+        bool offline = kind is "offline" or "cracked" || (kind == null && string.IsNullOrWhiteSpace(id));
+        return Identity(name ?? "", id, offline);
     }
 
     // Modern CookieIAS uses Java DataOutput and zlib. Usernames and type names

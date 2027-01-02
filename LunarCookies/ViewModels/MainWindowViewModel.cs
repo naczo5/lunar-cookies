@@ -131,12 +131,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         var cards = selected.ToHashSet();
         foreach (var card in Accounts) card.IsSelected = cards.Contains(card);
         SelectionCount = cards.Count;
+        string? previousId = _selectedAccount?.Id;
         var single = cards.Count == 1 ? cards.Single() : null;
         if (SetField(ref _selectedAccount, single, nameof(SelectedAccount)))
         {
             NewNickname = single?.Name ?? "";
-            NicknameStatus = "";
-            SkinStatus = "";
+            if (!string.Equals(previousId, single?.Id, StringComparison.Ordinal))
+            {
+                NicknameStatus = "";
+                SkinStatus = "";
+            }
             OnPropertyChanged(nameof(SelectedAccountNote));
         }
         OnPropertyChanged(nameof(SelectionSummary));
@@ -277,6 +281,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             if (SelectedAccount == null)
                 return "No account selected. Please choose an account to manage.";
+            if (SelectedAccount.Account.IsSessionExpired)
+                return MicrosoftSignIn.IsAvailable
+                    ? "Microsoft session expired. Select this account on Accounts and click Sign in to renew it."
+                    : "Microsoft session expired. Browser sign-in is unavailable in this build.";
             if (SelectedAccount.Account.NeedsSignIn)
                 return MicrosoftSignIn.IsAvailable
                     ? "Select this profile on Accounts and sign in with Microsoft to manage it."

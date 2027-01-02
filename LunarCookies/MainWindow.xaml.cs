@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
     private bool _trayHintShown;
     private bool _isShuttingDown;
     private bool _settingsReady;
+    private bool _dialogOpen;
     private int _missingMinecraftChecks;
     private int? _trackedMinecraftPid;
 
@@ -56,6 +57,13 @@ public sealed partial class MainWindow : Window
 
         MainNavigation.SelectedItem = AccountsNavigationItem;
         ReloadAccounts();
+        if (_store.LoadFailed)
+        {
+            Log("Warning: saved accounts.json could not be loaded. Restore or fix the file before making changes.");
+            ShowNotice("Saved accounts could not be loaded",
+                "accounts.json appears damaged or unreadable. Restore the file before importing or editing accounts.",
+                InfoBarSeverity.Error);
+        }
         ReloadServers();
         InitializeProviders();
         _lunarWasRunning = RefreshProcessStatus();
@@ -107,16 +115,28 @@ public sealed partial class MainWindow : Window
     private bool RefreshProcessStatus(bool updateTrackedProcess = true)
     {
         IReadOnlyList<Process> matches = ProcessFinder.FindMinecraftProcesses();
-        Process? process = matches.Count == 1 ? matches[0] : null;
-        ViewModel.ProcessStatus = matches.Count switch
+        try
         {
-            0 => "Supported Minecraft process not detected.",
-            1 => ProcessFinder.Describe(process),
-            _ => $"{matches.Count} Minecraft clients detected; close all but the target."
-        };
-        if (process != null && updateTrackedProcess)
-            _trackedMinecraftPid = process.Id;
-        return matches.Count > 0;
+            Process? process = matches.Count == 1 ? matches[0] : null;
+            ViewModel.ProcessStatus = matches.Count switch
+            {
+                0 => "Supported Minecraft process not detected.",
+                1 => ProcessFinder.Describe(process),
+                _ => $"{matches.Count} Minecraft clients detected; close all but the target."
+            };
+            if (process != null && updateTrackedProcess)
+            {
+                try { _trackedMinecraftPid = process.Id; } catch { }
+            }
+            return matches.Count > 0;
+        }
+        finally
+        {
+            foreach (Process p in matches)
+            {
+                try { p.Dispose(); } catch { }
+            }
+        }
     }
 
     private void Log(string message)
@@ -134,6 +154,27 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         ViewModel.IsBusy = busy;
+        UpdateProviderUi();
+    }
+
+    private async Task<ContentDialogResult> TryShowDialogAsync(ContentDialog dialog)
+    {
+        if (_dialogOpen || _isShuttingDown)
+            return ContentDialogResult.None;
+        _dialogOpen = true;
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            Log($"Dialog could not be displayed: {ex.Message}");
+            return ContentDialogResult.None;
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
     }
 
     private void ShowNotice(string title, string message, InfoBarSeverity severity)
@@ -569,7 +610,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        ContentDialogResult result = await dialog.ShowAsync();
+        ContentDialogResult result = await TryShowDialogAsync(dialog);
         string text = input.Text ?? "";
         input.Text = "";
         if (result == ContentDialogResult.Primary)
@@ -610,7 +651,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        ContentDialogResult dialogResult = await dialog.ShowAsync();
+        ContentDialogResult dialogResult = await TryShowDialogAsync(dialog);
         if (dialogResult != ContentDialogResult.Primary)
             return;
 
@@ -861,7 +902,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary)
             return;
 
         string addressText = addressBox.Text ?? "";
@@ -1515,6 +1556,7 @@ public sealed partial class MainWindow : Window
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+        _providerHttpHandler.Dispose();
         _lifetime.Dispose();
     }
 }

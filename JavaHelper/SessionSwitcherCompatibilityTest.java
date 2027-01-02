@@ -216,10 +216,13 @@ public final class SessionSwitcherCompatibilityTest {
         public MockScreen screen() { return menu; }
     }
 
+    public static final class UnrelatedScreen {}
+
     public static final class ModernMinecraft {
         static final ModernMinecraft INSTANCE = new ModernMinecraft();
         private final ModernSession user = new ModernSession("Original", UUID.randomUUID(), "0",
                 Optional.empty(), Optional.empty());
+        public final UnrelatedScreen overlay = new UnrelatedScreen();
         public final ModernGui gui = new ModernGui();
         Object level, player;
         boolean renderingLobby;
@@ -291,6 +294,12 @@ public final class SessionSwitcherCompatibilityTest {
         require("error:in_world".equals(SessionSwitcher.setSession("Test", id, "0")), "real world in lobby");
         modern.renderingLobby = true;
         require(SessionSwitcher.getSessionInfo().contains("|false|true|"), "lobby render is temporary");
+        modern.player = modern.level = new Object();
+        modern.renderingLobby = true;
+        require("ok:Test".equals(SessionSwitcher.setSession("Test", id, "0")), "26.x switch during lobby render");
+        modern.player = modern.level = new Object();
+        modern.renderingLobby = true;
+        require("ok:Original".equals(SessionSwitcher.restoreSession()), "26.x restore during lobby render");
         modern.joining = true;
         require("error:in_world".equals(SessionSwitcher.setSession("Test", id, "0")), "world opened before task");
         modern.level = null;
@@ -306,6 +315,8 @@ public final class SessionSwitcherCompatibilityTest {
                 "failed scheduler blocks mutation");
         modern.rejected.run();
         require(SessionSwitcher.getSessionInfo().startsWith("ok|Original|"), "cancelled task cannot run later");
+        require("error:Lunar Client cosmetics unavailable".equals(SessionSwitcher.patchCosmetics()),
+                "non-Lunar cosmetics fail closed");
     }
 
     private static void require(boolean condition, String label) {

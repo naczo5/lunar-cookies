@@ -1,5 +1,7 @@
 using System.IO;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
 using LunarCookies.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -33,6 +35,13 @@ public sealed partial class MainWindow
         List<string> FailedLabels,
         HashSet<string> SucceededPayloads);
 
+    private readonly SocketsHttpHandler _providerHttpHandler = new()
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+    };
+
     private ProviderPanel _providerPanel = ProviderPanel.Hub;
     private bool _providerOperationBusy;
     private bool _updatingProviderUi;
@@ -62,6 +71,7 @@ public sealed partial class MainWindow
     private readonly List<RaveAltsStockItem> _raveAltsStockItems = new();
     private readonly List<RaveAltsHistoryEntry> _raveAltsHistory = new();
     private RaveAltsPurchaseResult? _raveAltsLastPurchase;
+    private bool _raveAltsHasPendingValidation;
     private string? _raveAltsPendingValidationOrderId;
     private int _raveAltsSelectedTypeIndex;
     private int _raveAltsPurchaseQty = 1;
@@ -81,6 +91,13 @@ public sealed partial class MainWindow
     private CancellationTokenSource? _raveAltsPollCts;
     private int _raveAltsPollGeneration;
     private ProviderStatus _raveAltsStatus = ProviderStatus.Empty;
+    private ProviderStatus _raveAltsDataStatus = ProviderStatus.Empty;
+
+    private LocaltsClient CreateLocaltsClient(string? apiKey) =>
+        new(apiKey, LocaltsClient.DefaultBaseUrl, _providerHttpHandler);
+
+    private RaveAltsClient CreateRaveAltsClient(string? apiKey) =>
+        new(apiKey, RaveAltsClient.DefaultBaseUrl, _providerHttpHandler);
 
     private void InitializeProviders()
     {
@@ -103,8 +120,8 @@ public sealed partial class MainWindow
         var cts = _raveAltsPollCts;
         _raveAltsPollCts = null;
         try { cts?.Cancel(); } catch { }
-        cts?.Dispose();
         _raveAltsPollingValidation = false;
+        _raveAltsHasPendingValidation = false;
         _raveAltsPendingValidationOrderId = null;
     }
 
@@ -115,6 +132,8 @@ public sealed partial class MainWindow
 
     private void ProviderHub_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         ShowProviderPanel(ProviderPanel.Hub);
     }
 
@@ -165,23 +184,23 @@ public sealed partial class MainWindow
 
     private async Task RunProviderOperationAsync(Func<Task> action)
     {
-        if (_providerOperationBusy || _isShuttingDown)
+        if (_providerOperationBusy || ViewModel.IsBusy || _isShuttingDown)
             return;
         _providerOperationBusy = true;
         SetBusy(true);
-        UpdateProviderUi();
         try
         {
             await action();
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (_isShuttingDown || _lifetime.IsCancellationRequested)
         {
             // Window is closing.
         }
         catch (Exception ex)
         {
-            Log($"Provider error: {ex.Message}");
-            ShowNotice("Provider error", ex.Message, InfoBarSeverity.Error);
+            string safe = TranslateStatus(ex).Describe();
+            Log($"Provider error: {safe}");
+            ShowNotice("Provider error", safe, InfoBarSeverity.Error);
         }
         finally
         {
@@ -195,19 +214,55 @@ public sealed partial class MainWindow
         }
     }
 
-    private void CopyTextToClipboard(string text)
+    private bool CopyTextToClipboard(string text, bool sensitive = false)
     {
         try
         {
             var package = new DataPackage();
             package.SetText(text);
-            Clipboard.SetContent(package);
+            if (sensitive)
+            {
+                Clipboard.SetContentWithOptions(package, new ClipboardContentOptions
+                {
+                    IsAllowedInHistory = false,
+                    IsRoamable = false
+                });
+            }
+            else
+            {
+                Clipboard.SetContent(package);
+            }
+            return true;
         }
         catch (Exception ex)
         {
             Log($"Clipboard copy failed: {ex.Message}");
             ShowNotice("Copy failed", ex.Message, InfoBarSeverity.Warning);
+            return false;
         }
+    }
+
+    private static bool TryBuildSafeLocaltsUrl(string? redirect, out string safeUrl)
+    {
+        safeUrl = "";
+        if (string.IsNullOrWhiteSpace(redirect))
+            return false;
+        string trimmed = redirect.Trim();
+        string candidate = trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed.StartsWith('/') ? "https://localts.store" + trimmed : "https://localts.store/" + trimmed;
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri))
+            return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+        if (!uri.Host.Equals("localts.store", StringComparison.OrdinalIgnoreCase)
+            && !uri.Host.EndsWith(".localts.store", StringComparison.OrdinalIgnoreCase))
+            return false;
+        safeUrl = uri.AbsoluteUri;
+        return true;
     }
 
     private void OpenExternalUrl(string url)
@@ -379,9 +434,9 @@ public sealed partial class MainWindow
         LocaltsReplaceFilesText.Text = _localtsReplacementFiles.Count == 0
             ? "No proof files attached."
             : $"Proof files ({_localtsReplacementFiles.Count}): {string.Join(", ", _localtsReplacementFiles.Select(Path.GetFileName))}";
-        LocaltsOpenReplacementButton.Visibility = string.IsNullOrWhiteSpace(_localtsReplacementRedirect)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        LocaltsOpenReplacementButton.Visibility = TryBuildSafeLocaltsUrl(_localtsReplacementRedirect, out _)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private static string BuildLocaltsOrderDetailsText(LocaltsOrder? order)
@@ -439,6 +494,8 @@ public sealed partial class MainWindow
 
     private async void ProviderOpenLocalts_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         if (!HasLocaltsKey())
         {
             _localtsStatus = ProviderStatus.Empty;
@@ -453,7 +510,12 @@ public sealed partial class MainWindow
     private async void LocaltsSaveKey_Click(object sender, RoutedEventArgs e)
     {
         if (_providerOperationBusy || ViewModel.IsBusy)
+        {
+            _updatingProviderUi = true;
+            try { LocaltsOrderCombo.SelectedIndex = _localtsSelectedOrderIndex; }
+            finally { _updatingProviderUi = false; }
             return;
+        }
         string key = (LocaltsKeyBox.Password ?? "").Trim();
         if (key.Length == 0)
         {
@@ -488,6 +550,8 @@ public sealed partial class MainWindow
 
     private void LocaltsEditKey_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         _localtsStatus = ProviderStatus.Empty;
         ShowProviderPanel(ProviderPanel.LocaltsKey);
     }
@@ -501,7 +565,12 @@ public sealed partial class MainWindow
     private async void LocaltsRefresh_Click(object sender, RoutedEventArgs e)
     {
         if (_providerOperationBusy || ViewModel.IsBusy)
+        {
+            _updatingProviderUi = true;
+            try { LocaltsOrderCombo.SelectedIndex = _localtsSelectedOrderIndex; }
+            finally { _updatingProviderUi = false; }
             return;
+        }
         if (!HasLocaltsKey())
         {
             _localtsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Error, "ias.error.localts.missingKey");
@@ -522,6 +591,8 @@ public sealed partial class MainWindow
 
     private void LocaltsBackToOverview_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         ShowProviderPanel(ProviderPanel.LocaltsOverview);
     }
 
@@ -534,7 +605,7 @@ public sealed partial class MainWindow
 
     private void LocaltsProductPrev_Click(object sender, RoutedEventArgs e)
     {
-        if (_localtsProducts.Count == 0)
+        if (_providerOperationBusy || ViewModel.IsBusy || _localtsProducts.Count == 0)
             return;
         _localtsSelectedProductIndex = (_localtsSelectedProductIndex - 1 + _localtsProducts.Count) % _localtsProducts.Count;
         _localtsPurchaseQty = 1;
@@ -543,7 +614,7 @@ public sealed partial class MainWindow
 
     private void LocaltsProductNext_Click(object sender, RoutedEventArgs e)
     {
-        if (_localtsProducts.Count == 0)
+        if (_providerOperationBusy || ViewModel.IsBusy || _localtsProducts.Count == 0)
             return;
         _localtsSelectedProductIndex = (_localtsSelectedProductIndex + 1) % _localtsProducts.Count;
         _localtsPurchaseQty = 1;
@@ -552,6 +623,8 @@ public sealed partial class MainWindow
 
     private void LocaltsQtyDec_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         if (_localtsPurchaseQty > 1)
         {
             _localtsPurchaseQty--;
@@ -561,6 +634,8 @@ public sealed partial class MainWindow
 
     private void LocaltsQtyInc_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         LocaltsProduct? product = SelectedLocaltsProduct;
         if (product == null)
             return;
@@ -578,6 +653,7 @@ public sealed partial class MainWindow
         LocaltsProduct? product = SelectedLocaltsProduct;
         if (product == null || _localtsUser == null)
             return;
+        string productId = product.Id;
         int qty = _localtsPurchaseQty;
         long total = (long)product.PriceInCredits * qty;
         long balance = _localtsUser.Balance;
@@ -590,9 +666,9 @@ public sealed partial class MainWindow
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary)
             return;
-        await RunProviderOperationAsync(ExecuteLocaltsPurchaseAsync);
+        await RunProviderOperationAsync(() => ExecuteLocaltsPurchaseAsync(productId, qty));
     }
 
     private async Task RefreshLocaltsDataAsync()
@@ -611,7 +687,7 @@ public sealed partial class MainWindow
         string key = _settings.LocaltsApiKey;
         try
         {
-            using var client = new LocaltsClient(key);
+            using var client = CreateLocaltsClient(key);
             LocaltsMe me = await client.GetMeAsync(_lifetime.Token);
             List<LocaltsProduct> products = await client.GetProductsAsync(_lifetime.Token);
             List<LocaltsOrderSummary> orders = await client.ListAllOrdersAsync(_lifetime.Token);
@@ -637,7 +713,7 @@ public sealed partial class MainWindow
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     skippedOrders++;
-                    Log($"Unable to load Localts order {summary.Id}: {ex.Message}");
+                    Log($"Unable to load Localts order {summary.Id}: {TranslateStatus(ex).Describe()}");
                 }
             }
             _localtsUser = me;
@@ -663,7 +739,7 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _localtsStatus = TranslateStatus(ex);
-            Log($"Failed to refresh Localts data: {ex.Message}");
+            Log($"Failed to refresh Localts data: {_localtsStatus.Describe()}");
         }
         finally
         {
@@ -683,7 +759,7 @@ public sealed partial class MainWindow
         string key = _settings.LocaltsApiKey;
         try
         {
-            using var client = new LocaltsClient(key);
+            using var client = CreateLocaltsClient(key);
             List<LocaltsProduct> products = await client.GetProductsAsync(_lifetime.Token);
             LocaltsMe? updatedMe = null;
             try
@@ -704,9 +780,10 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log($"Failed to refresh Localts products: {ex.Message}");
+            ProviderStatus status = TranslateStatus(ex);
+            Log($"Failed to refresh Localts products: {status.Describe()}");
             if (!preserveStatus)
-                _localtsStatus = TranslateStatus(ex);
+                _localtsStatus = status;
         }
         finally
         {
@@ -715,22 +792,18 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ExecuteLocaltsPurchaseAsync()
+    private async Task ExecuteLocaltsPurchaseAsync(string productId, int qty)
     {
-        if (_localtsPurchasing)
+        if (_localtsPurchasing || string.IsNullOrWhiteSpace(productId) || qty < 1)
             return;
-        LocaltsProduct? product = SelectedLocaltsProduct;
-        if (product == null)
-            return;
-        int qty = _localtsPurchaseQty;
         _localtsPurchasing = true;
         _localtsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Info, "ias.localts.buy.purchasing");
         UpdateProviderUi();
         LocaltsPurchaseResult? purchaseResult = null;
         try
         {
-            using var client = new LocaltsClient(_settings.LocaltsApiKey);
-            purchaseResult = await client.PurchaseAsync(product.Id, qty, _lifetime.Token);
+            using var client = CreateLocaltsClient(_settings.LocaltsApiKey);
+            purchaseResult = await client.PurchaseAsync(productId, qty, _lifetime.Token);
             LocaltsOrder order = await client.GetOrderAsync(purchaseResult.OrderId, _lifetime.Token);
             List<string> rawAccounts = LocaltsClient.ExtractOrderAccounts(order);
             LocaltsMe? updatedMe = null;
@@ -768,9 +841,9 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log($"Localts purchase failed: {ex.Message}");
-            _localtsPurchasing = false;
             ProviderStatus status = TranslateStatus(ex);
+            Log($"Localts purchase failed: {status.Describe()}");
+            _localtsPurchasing = false;
             if (purchaseResult != null && !string.IsNullOrEmpty(purchaseResult.OrderId))
             {
                 _localtsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
@@ -781,7 +854,8 @@ public sealed partial class MainWindow
                 _localtsStatus = status;
             }
             UpdateProviderUi();
-            await FetchLocaltsProductsAsync(true);
+            if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+                await FetchLocaltsProductsAsync(true);
         }
         finally
         {
@@ -807,6 +881,8 @@ public sealed partial class MainWindow
 
     private void LocaltsOpenOrders_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         ShowProviderPanel(ProviderPanel.LocaltsOrders);
         UpdateProviderUi();
     }
@@ -831,7 +907,7 @@ public sealed partial class MainWindow
         UpdateProviderUi();
         try
         {
-            using var client = new LocaltsClient(_settings.LocaltsApiKey);
+            using var client = CreateLocaltsClient(_settings.LocaltsApiKey);
             List<LocaltsOrderSummary> orders = await client.ListAllOrdersAsync(_lifetime.Token);
             _localtsOrders.Clear();
             _localtsOrders.AddRange(orders);
@@ -847,7 +923,7 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _localtsOrdersStatus = TranslateStatus(ex);
-            Log($"Failed to load Localts orders: {ex.Message}");
+            Log($"Failed to load Localts orders: {_localtsOrdersStatus.Describe()}");
         }
         finally
         {
@@ -864,7 +940,12 @@ public sealed partial class MainWindow
         if (index < 0 || index >= _localtsOrders.Count)
             return;
         if (_providerOperationBusy || ViewModel.IsBusy)
+        {
+            _updatingProviderUi = true;
+            try { LocaltsOrderCombo.SelectedIndex = _localtsSelectedOrderIndex; }
+            finally { _updatingProviderUi = false; }
             return;
+        }
         await RunProviderOperationAsync(async () =>
         {
             _localtsLoading = true;
@@ -914,7 +995,7 @@ public sealed partial class MainWindow
         UpdateProviderUi();
         try
         {
-            using var client = new LocaltsClient(_settings.LocaltsApiKey);
+            using var client = CreateLocaltsClient(_settings.LocaltsApiKey);
             LocaltsOrder order = await client.GetOrderAsync(summary.Id, _lifetime.Token);
             SetLocaltsOrder(order);
             _localtsOrdersStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Success, $"Loaded order {order.OrderId}.");
@@ -922,7 +1003,7 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _localtsOrdersStatus = TranslateStatus(ex);
-            Log($"Failed to load Localts order {summary.Id}: {ex.Message}");
+            Log($"Failed to load Localts order {summary.Id}: {_localtsOrdersStatus.Describe()}");
         }
         UpdateProviderUi();
     }
@@ -950,7 +1031,8 @@ public sealed partial class MainWindow
 
     private async void LocaltsAddProofFiles_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.IsBusy || _localtsSelectedOrder is not { } order)
+        if (_providerOperationBusy || ViewModel.IsBusy || _localtsLoading || _localtsPurchasing
+            || _localtsSelectedOrder is not { } order)
             return;
         try
         {
@@ -962,11 +1044,11 @@ public sealed partial class MainWindow
             picker.FileTypeFilter.Add("*");
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
             var files = await picker.PickMultipleFilesAsync();
-            if (ViewModel.IsBusy || !ReferenceEquals(order, _localtsSelectedOrder))
+            if (_providerOperationBusy || ViewModel.IsBusy || !ReferenceEquals(order, _localtsSelectedOrder))
                 return;
             foreach (StorageFile file in files)
             {
-                if (!_localtsReplacementFiles.Contains(file.Path))
+                if (!_localtsReplacementFiles.Contains(file.Path, StringComparer.OrdinalIgnoreCase))
                     _localtsReplacementFiles.Add(file.Path);
             }
             UpdateProviderUi();
@@ -980,6 +1062,8 @@ public sealed partial class MainWindow
 
     private void LocaltsClearProofFiles_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy || _localtsLoading || _localtsPurchasing)
+            return;
         _localtsReplacementFiles.Clear();
         UpdateProviderUi();
     }
@@ -1012,11 +1096,12 @@ public sealed partial class MainWindow
             UpdateProviderUi();
             return;
         }
+        int maxAmount = Math.Max(1, order.Items.Count);
         if (!int.TryParse((LocaltsReplaceAmountBox.Text ?? "").Trim(), out int amount)
-            || amount < 1 || (order.Items.Count > 0 && amount > order.Items.Count))
+            || amount < 1 || amount > maxAmount)
         {
             _localtsReplaceStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Error,
-                $"Amount must be between 1 and {Math.Max(1, order.Items.Count)}.");
+                $"Amount must be between 1 and {maxAmount}.");
             UpdateProviderUi();
             return;
         }
@@ -1031,7 +1116,15 @@ public sealed partial class MainWindow
         {
             try
             {
-                if (new FileInfo(file).Length > 20L * 1024 * 1024)
+                var info = new FileInfo(file);
+                if (!info.Exists)
+                {
+                    _localtsReplaceStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Error,
+                        $"Proof file no longer exists: {Path.GetFileName(file)}. Remove or re-attach it.");
+                    UpdateProviderUi();
+                    return;
+                }
+                if (info.Length > 20L * 1024 * 1024)
                 {
                     _localtsReplaceStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Error,
                         "Each proof file must be at most 20 MB.");
@@ -1039,9 +1132,12 @@ public sealed partial class MainWindow
                     return;
                 }
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Missing file is skipped by the client.
+                _localtsReplaceStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Error,
+                    $"Unable to access proof file: {Path.GetFileName(file)}.");
+                UpdateProviderUi();
+                return;
             }
         }
         string[] filesCopy = _localtsReplacementFiles.ToArray();
@@ -1052,12 +1148,13 @@ public sealed partial class MainWindow
             UpdateProviderUi();
             try
             {
-                using var client = new LocaltsClient(_settings.LocaltsApiKey);
+                using var client = CreateLocaltsClient(_settings.LocaltsApiKey);
                 LocaltsReplacementResult result = await client.RequestReplacementAsync(
                     order.OrderId, details, amount, issue.Length == 0 ? null : issue, filesCopy, _lifetime.Token);
                 ClearLocaltsReplacementDraft();
-                _localtsReplacementRedirect = result.Redirect;
-                string suffix = string.IsNullOrWhiteSpace(result.Redirect)
+                _localtsReplacementRedirect = TryBuildSafeLocaltsUrl(result.Redirect, out string safeRedirect)
+                    ? safeRedirect : null;
+                string suffix = _localtsReplacementRedirect == null
                     ? ""
                     : " Follow it on the Localts website.";
                 _localtsReplaceStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Success,
@@ -1067,21 +1164,16 @@ public sealed partial class MainWindow
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _localtsReplaceStatus = TranslateStatus(ex);
-                Log($"Localts replacement request failed: {ex.Message}");
+                Log($"Localts replacement request failed: {_localtsReplaceStatus.Describe()}");
             }
         });
     }
 
     private void LocaltsOpenReplacementPage_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_localtsReplacementRedirect))
+        if (!TryBuildSafeLocaltsUrl(_localtsReplacementRedirect, out string safeUrl))
             return;
-        string redirect = _localtsReplacementRedirect.Trim();
-        string url = redirect.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || redirect.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? redirect
-            : redirect.StartsWith('/') ? "https://localts.store" + redirect : "https://localts.store/" + redirect;
-        OpenExternalUrl(url);
+        OpenExternalUrl(safeUrl);
     }
 
     // ---------------------------------------------------------------------
@@ -1098,7 +1190,7 @@ public sealed partial class MainWindow
             ? _raveAltsHistory[_raveAltsSelectedHistoryIndex]
             : null;
 
-    private bool HasPendingRaveAltsValidation => !string.IsNullOrWhiteSpace(_raveAltsPendingValidationOrderId);
+    private bool HasPendingRaveAltsValidation => _raveAltsHasPendingValidation;
 
     private int MaxRaveAltsPurchasableQty()
     {
@@ -1234,6 +1326,10 @@ public sealed partial class MainWindow
         RaveAltsBuyConfirmButton.IsEnabled = !busy && !_raveAltsLoading && !_raveAltsPurchasing && CanPurchaseRaveAlts();
         RaveAltsCheckStatusButton.Visibility = HasPendingRaveAltsValidation ? Visibility.Visible : Visibility.Collapsed;
         RaveAltsCheckStatusButton.IsEnabled = !busy && !_raveAltsLoading && !_raveAltsPurchasing && HasRaveAltsKey();
+        RaveAltsDismissValidationButton.Visibility = HasPendingRaveAltsValidation && !_raveAltsPollingValidation
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        RaveAltsDismissValidationButton.IsEnabled = !busy && !_raveAltsLoading && !_raveAltsPurchasing;
 
         if (_raveAltsLastPurchase == null)
         {
@@ -1260,9 +1356,9 @@ public sealed partial class MainWindow
             if (last.Accounts.Count > shown)
                 accountLines.Add($"...and {last.Accounts.Count - shown} more");
             RaveAltsDeliveryAccountsText.Text = string.Join("\n", accountLines);
-            int deliveryImportable = last.ImportablePayloads().Count;
+            int deliveryImportable = last.IsRefunded ? 0 : last.ImportablePayloads().Count;
             RaveAltsDeliveryImportButton.Content = $"Import ({deliveryImportable})";
-            RaveAltsDeliveryImportButton.IsEnabled = !busy && deliveryImportable > 0;
+            RaveAltsDeliveryImportButton.IsEnabled = !busy && !last.IsRefunded && deliveryImportable > 0;
         }
         RaveAltsDeliveryStatusText.Text = _raveAltsStatus.Describe();
 
@@ -1316,11 +1412,13 @@ public sealed partial class MainWindow
             RaveAltsDataLinesText.Text = "";
             RaveAltsDataPageText.Text = "";
         }
-        RaveAltsDataStatusText.Text = _raveAltsStatus.Describe();
+        RaveAltsDataStatusText.Text = _raveAltsDataStatus.Describe();
     }
 
     private async void ProviderOpenRaveAlts_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         if (!HasRaveAltsKey())
         {
             _raveAltsStatus = ProviderStatus.Empty;
@@ -1335,7 +1433,12 @@ public sealed partial class MainWindow
     private async void RaveAltsSaveKey_Click(object sender, RoutedEventArgs e)
     {
         if (_providerOperationBusy || ViewModel.IsBusy)
+        {
+            _updatingProviderUi = true;
+            try { LocaltsOrderCombo.SelectedIndex = _localtsSelectedOrderIndex; }
+            finally { _updatingProviderUi = false; }
             return;
+        }
         string key = (RaveAltsKeyBox.Password ?? "").Trim();
         if (key.Length == 0)
         {
@@ -1353,6 +1456,7 @@ public sealed partial class MainWindow
         if (!string.Equals(old, key, StringComparison.Ordinal))
         {
             _raveAltsDeferredDeliveries.Clear();
+            _raveAltsHasPendingValidation = false;
             _raveAltsPendingValidationOrderId = null;
             _raveAltsSavedEmailInput = "";
             RaveAltsEmailBox.Text = "";
@@ -1375,6 +1479,8 @@ public sealed partial class MainWindow
 
     private void RaveAltsEditKey_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         _raveAltsStatus = ProviderStatus.Empty;
         ShowProviderPanel(ProviderPanel.RaveAltsKey);
     }
@@ -1423,7 +1529,12 @@ public sealed partial class MainWindow
     private async void RaveAltsRefreshAll_Click(object sender, RoutedEventArgs e)
     {
         if (_providerOperationBusy || ViewModel.IsBusy)
+        {
+            _updatingProviderUi = true;
+            try { LocaltsOrderCombo.SelectedIndex = _localtsSelectedOrderIndex; }
+            finally { _updatingProviderUi = false; }
             return;
+        }
         if (!HasRaveAltsKey())
         {
             _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Error, "ias.error.ravealts.missingKey");
@@ -1435,7 +1546,7 @@ public sealed partial class MainWindow
 
     private void RaveAltsPrevType_Click(object sender, RoutedEventArgs e)
     {
-        if (_raveAltsStockItems.Count == 0)
+        if (_providerOperationBusy || ViewModel.IsBusy || _raveAltsStockItems.Count == 0)
             return;
         _raveAltsSelectedTypeIndex = (_raveAltsSelectedTypeIndex - 1 + _raveAltsStockItems.Count) % _raveAltsStockItems.Count;
         _raveAltsPurchaseQty = 1;
@@ -1444,7 +1555,7 @@ public sealed partial class MainWindow
 
     private void RaveAltsNextType_Click(object sender, RoutedEventArgs e)
     {
-        if (_raveAltsStockItems.Count == 0)
+        if (_providerOperationBusy || ViewModel.IsBusy || _raveAltsStockItems.Count == 0)
             return;
         _raveAltsSelectedTypeIndex = (_raveAltsSelectedTypeIndex + 1) % _raveAltsStockItems.Count;
         _raveAltsPurchaseQty = 1;
@@ -1453,6 +1564,8 @@ public sealed partial class MainWindow
 
     private void RaveAltsQtyDec_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         if (_raveAltsPurchaseQty > 1)
         {
             _raveAltsPurchaseQty--;
@@ -1462,6 +1575,8 @@ public sealed partial class MainWindow
 
     private void RaveAltsQtyInc_Click(object sender, RoutedEventArgs e)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         if (_raveAltsPurchaseQty < MaxRaveAltsPurchasableQty())
         {
             _raveAltsPurchaseQty++;
@@ -1476,19 +1591,21 @@ public sealed partial class MainWindow
         RaveAltsStockItem? item = SelectedRaveAltsStockItem;
         if (item == null)
             return;
+        string accountType = item.Type;
+        int qty = _raveAltsPurchaseQty;
         string credits = _raveAltsKeyInfo != null ? _raveAltsKeyInfo.FormattedCredits() : "---";
         var dialog = new ContentDialog
         {
             XamlRoot = RootLayout.XamlRoot,
             Title = "Confirm RaveAlts purchase",
-            Content = $"Buy {_raveAltsPurchaseQty} x {item.DisplayName} ({item.Type})? Your balance is {credits} credits. When prechecking is enabled, invalid or banned accounts are auto-refunded.",
+            Content = $"Buy {qty} x {item.DisplayName} ({accountType})? Your balance is {credits} credits. When prechecking is enabled, invalid or banned accounts are auto-refunded.",
             PrimaryButtonText = "Confirm purchase",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary)
             return;
-        await RunProviderOperationAsync(ExecuteRaveAltsPurchaseAsync);
+        await RunProviderOperationAsync(() => ExecuteRaveAltsPurchaseAsync(accountType, qty));
     }
 
     private async Task RefreshRaveAltsAllAsync()
@@ -1501,7 +1618,7 @@ public sealed partial class MainWindow
         string key = _settings.RaveAltsApiKey;
         try
         {
-            using var client = new RaveAltsClient(key);
+            using var client = CreateRaveAltsClient(key);
             RaveAltsKeyInfo info = await client.GetKeyInfoAsync(_lifetime.Token);
             RaveAltsStock? stock = null;
             try
@@ -1510,7 +1627,7 @@ public sealed partial class MainWindow
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Log($"Unable to fetch RaveAlts stock: {ex.Message}");
+                Log($"Unable to fetch RaveAlts stock: {TranslateStatus(ex).Describe()}");
             }
             List<RaveAltsHistoryEntry>? history = null;
             bool historyFailed = false;
@@ -1521,7 +1638,7 @@ public sealed partial class MainWindow
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 historyFailed = true;
-                Log($"Unable to fetch RaveAlts history: {ex.Message}");
+                Log($"Unable to fetch RaveAlts history: {TranslateStatus(ex).Describe()}");
             }
             _raveAltsKeyInfo = info;
             if (stock != null)
@@ -1536,6 +1653,7 @@ public sealed partial class MainWindow
                 _raveAltsHistory.Clear();
                 _raveAltsHistory.AddRange(history);
                 ClampRaveAltsHistorySelection();
+                ReconcilePendingRaveAltsValidation(history);
             }
             int totalStock = _raveAltsStock != null ? _raveAltsStock.TotalCount() : 0;
             _raveAltsStatus = historyFailed
@@ -1547,12 +1665,25 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _raveAltsStatus = TranslateStatus(ex);
-            Log($"Failed to refresh RaveAlts data: {ex.Message}");
+            Log($"Failed to refresh RaveAlts data: {_raveAltsStatus.Describe()}");
         }
         finally
         {
             _raveAltsLoading = false;
             UpdateProviderUi();
+        }
+    }
+
+    private void ReconcilePendingRaveAltsValidation(List<RaveAltsHistoryEntry> entries)
+    {
+        if (!_raveAltsHasPendingValidation || string.IsNullOrWhiteSpace(_raveAltsPendingValidationOrderId))
+            return;
+        RaveAltsHistoryEntry? match = RaveAltsClient.FindOrder(entries, _raveAltsPendingValidationOrderId);
+        if (match != null && !match.IsValidating)
+        {
+            _raveAltsHasPendingValidation = false;
+            _raveAltsPendingValidationOrderId = null;
+            StopRaveAltsPolling();
         }
     }
 
@@ -1567,7 +1698,7 @@ public sealed partial class MainWindow
         string key = _settings.RaveAltsApiKey;
         try
         {
-            using var client = new RaveAltsClient(key);
+            using var client = CreateRaveAltsClient(key);
             RaveAltsStock stock = await client.GetStockAsync(_lifetime.Token);
             RaveAltsKeyInfo? updatedInfo = null;
             if (!string.IsNullOrWhiteSpace(key))
@@ -1592,9 +1723,10 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log($"Failed to fetch RaveAlts stock: {ex.Message}");
+            ProviderStatus status = TranslateStatus(ex);
+            Log($"Failed to fetch RaveAlts stock: {status.Describe()}");
             if (!preserveStatus)
-                _raveAltsStatus = TranslateStatus(ex);
+                _raveAltsStatus = status;
         }
         finally
         {
@@ -1614,11 +1746,12 @@ public sealed partial class MainWindow
         string key = _settings.RaveAltsApiKey;
         try
         {
-            using var client = new RaveAltsClient(key);
+            using var client = CreateRaveAltsClient(key);
             List<RaveAltsHistoryEntry> entries = await client.GetHistoryAsync(RaveAltsClient.DefaultHistoryLimit, _lifetime.Token);
             _raveAltsHistory.Clear();
             _raveAltsHistory.AddRange(entries);
             ClampRaveAltsHistorySelection();
+            ReconcilePendingRaveAltsValidation(entries);
             if (!preserveStatus)
             {
                 _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success,
@@ -1628,7 +1761,7 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _raveAltsStatus = TranslateStatus(ex);
-            Log($"Failed to fetch RaveAlts history: {ex.Message}");
+            Log($"Failed to fetch RaveAlts history: {_raveAltsStatus.Describe()}");
         }
         finally
         {
@@ -1637,14 +1770,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ExecuteRaveAltsPurchaseAsync()
+    private async Task ExecuteRaveAltsPurchaseAsync(string accountType, int qty)
     {
-        if (_raveAltsPurchasing || HasPendingRaveAltsValidation)
+        if (_raveAltsPurchasing || HasPendingRaveAltsValidation || string.IsNullOrWhiteSpace(accountType) || qty < 1)
             return;
-        RaveAltsStockItem? item = SelectedRaveAltsStockItem;
-        if (item == null)
-            return;
-        int qty = _raveAltsPurchaseQty;
         StopRaveAltsPolling();
         _raveAltsPurchasing = true;
         _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Info, "ias.ravealts.buy.purchasing");
@@ -1652,8 +1781,8 @@ public sealed partial class MainWindow
         string key = _settings.RaveAltsApiKey;
         try
         {
-            using var client = new RaveAltsClient(key);
-            RaveAltsPurchaseResult result = await client.PurchaseAsync(item.Type, qty, _lifetime.Token);
+            using var client = CreateRaveAltsClient(key);
+            RaveAltsPurchaseResult result = await client.PurchaseAsync(accountType, qty, _lifetime.Token);
             RaveAltsKeyInfo? updatedInfo = null;
             try
             {
@@ -1673,17 +1802,20 @@ public sealed partial class MainWindow
                 _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
                     "ias.ravealts.buy.refunded", RaveAltsClient.FormatCredits(result.Refunded));
                 UpdateProviderUi();
-                await FetchRaveAltsStockAndBalanceAsync(true);
+                if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+                    await FetchRaveAltsStockAndBalanceAsync(true);
                 return;
             }
             if (result.IsValidating)
             {
-                _raveAltsPendingValidationOrderId = result.OrderId;
+                _raveAltsHasPendingValidation = true;
+                _raveAltsPendingValidationOrderId = string.IsNullOrWhiteSpace(result.OrderId) ? null : result.OrderId;
                 _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
                     "ias.ravealts.buy.validating",
                     string.IsNullOrEmpty(result.OrderId) ? "..." : result.OrderId);
                 UpdateProviderUi();
-                StartRaveAltsPolling(result.OrderId);
+                if (!string.IsNullOrWhiteSpace(_raveAltsPendingValidationOrderId))
+                    StartRaveAltsPolling(_raveAltsPendingValidationOrderId);
                 return;
             }
             await DeliverRaveAltsPurchaseResultAsync(result);
@@ -1692,9 +1824,10 @@ public sealed partial class MainWindow
         {
             _raveAltsPurchasing = false;
             _raveAltsStatus = TranslateStatus(ex);
-            Log($"RaveAlts purchase failed: {ex.Message}");
+            Log($"RaveAlts purchase failed: {_raveAltsStatus.Describe()}");
             UpdateProviderUi();
-            await FetchRaveAltsStockAndBalanceAsync(true);
+            if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+                await FetchRaveAltsStockAndBalanceAsync(true);
         }
         finally
         {
@@ -1709,6 +1842,11 @@ public sealed partial class MainWindow
         bool allImportable = importable.Count > 0 && importable.Count == result.Accounts.Count;
         if (allImportable && !result.HasPartialRefund)
         {
+            foreach (string payload in importable)
+            {
+                if (!_raveAltsDeferredDeliveries.Contains(payload))
+                    _raveAltsDeferredDeliveries.Add(payload);
+            }
             _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success,
                 "ias.ravealts.buy.delivered", result.Accounts.Count);
             ShowProviderPanel(ProviderPanel.RaveAltsDelivery);
@@ -1718,19 +1856,16 @@ public sealed partial class MainWindow
             {
                 RemoveDeferred(_raveAltsDeferredDeliveries, outcome.SucceededPayloads);
             }
-            else
-            {
-                foreach (string payload in importable)
-                {
-                    if (!_raveAltsDeferredDeliveries.Contains(payload))
-                        _raveAltsDeferredDeliveries.Add(payload);
-                }
-            }
             UpdateProviderUi();
             return;
         }
         if (result.Accounts.Count > 0)
         {
+            foreach (string payload in importable)
+            {
+                if (!_raveAltsDeferredDeliveries.Contains(payload))
+                    _raveAltsDeferredDeliveries.Add(payload);
+            }
             _raveAltsStatus = result.HasPartialRefund
                 ? ProviderStatus.Translatable(ProviderStatus.Tone.Warning, "ias.ravealts.buy.partialRefund",
                     result.Accounts.Count, RaveAltsClient.FormatCredits(result.Refunded))
@@ -1745,22 +1880,25 @@ public sealed partial class MainWindow
             _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
                 "ias.ravealts.buy.refunded", RaveAltsClient.FormatCredits(result.Refunded));
             UpdateProviderUi();
-            await FetchRaveAltsStockAndBalanceAsync(true);
+            if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+                await FetchRaveAltsStockAndBalanceAsync(true);
             return;
         }
         _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning, "ias.ravealts.buy.emptyDelivery");
         UpdateProviderUi();
-        await FetchRaveAltsStockAndBalanceAsync(true);
+        if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+            await FetchRaveAltsStockAndBalanceAsync(true);
     }
 
     private void StartRaveAltsPolling(string orderId)
     {
+        if (string.IsNullOrWhiteSpace(orderId))
+            return;
         _raveAltsPollGeneration++;
         int gen = _raveAltsPollGeneration;
         var oldCts = _raveAltsPollCts;
         _raveAltsPollCts = null;
         try { oldCts?.Cancel(); } catch { }
-        oldCts?.Dispose();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _raveAltsPollCts = cts;
         _raveAltsPollingValidation = true;
@@ -1768,68 +1906,76 @@ public sealed partial class MainWindow
         string key = _settings.RaveAltsApiKey;
         _ = Task.Run(async () =>
         {
-            for (int attempt = 1; attempt <= 10; attempt++)
+            try
             {
-                try
+                for (int attempt = 1; attempt <= 10; attempt++)
                 {
-                    await Task.Delay(3000, token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-                if (token.IsCancellationRequested)
-                    return;
-                try
-                {
-                    using var client = new RaveAltsClient(key);
-                    List<RaveAltsHistoryEntry> entries = await client.GetHistoryAsync(
-                        RaveAltsClient.DefaultHistoryLimit, token).ConfigureAwait(false);
-                    RaveAltsHistoryEntry? match = RaveAltsClient.FindOrder(entries, orderId);
-                    if (match != null && !match.IsValidating)
+                    try
                     {
-                        RaveAltsKeyInfo? info = null;
-                        try
-                        {
-                            info = await client.GetKeyInfoAsync(token).ConfigureAwait(false);
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            // Optional balance refresh.
-                        }
-                        DispatcherQueue.TryEnqueue(() =>
-                        {
-                            if (token.IsCancellationRequested || gen != _raveAltsPollGeneration)
-                                return;
-                            _ = HandleResolvedRaveAltsOrderAsync(entries, match, info, gen);
-                        });
+                        await Task.Delay(3000, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
                         return;
                     }
+                    if (token.IsCancellationRequested)
+                        return;
+                    try
+                    {
+                        using var client = CreateRaveAltsClient(key);
+                        List<RaveAltsHistoryEntry> entries = await client.GetHistoryAsync(
+                            RaveAltsClient.DefaultHistoryLimit, token).ConfigureAwait(false);
+                        RaveAltsHistoryEntry? match = RaveAltsClient.FindOrder(entries, orderId);
+                        if (match != null && !match.IsValidating)
+                        {
+                            RaveAltsKeyInfo? info = null;
+                            try
+                            {
+                                info = await client.GetKeyInfoAsync(token).ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                // Optional balance refresh.
+                            }
+                            DispatcherQueue.TryEnqueue(() =>
+                            {
+                                if (token.IsCancellationRequested || gen != _raveAltsPollGeneration)
+                                    return;
+                                _ = HandleResolvedRaveAltsOrderAsync(entries, match, info, gen);
+                            });
+                            return;
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        string safe = TranslateStatus(ex).Describe();
+                        DispatcherQueue.TryEnqueue(() =>
+                            Log($"RaveAlts validation poll attempt {attempt} failed: {safe}"));
+                    }
                 }
-                catch (OperationCanceledException)
+                DispatcherQueue.TryEnqueue(() =>
                 {
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                        Log($"RaveAlts validation poll attempt {attempt} failed: {ex.Message}"));
-                }
+                    if (token.IsCancellationRequested || gen != _raveAltsPollGeneration)
+                        return;
+                    _raveAltsPollingValidation = false;
+                    if (ReferenceEquals(_raveAltsPollCts, cts))
+                        _raveAltsPollCts = null;
+                    if (_providerPanel == ProviderPanel.RaveAltsBuy)
+                    {
+                        _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
+                            "ias.ravealts.buy.validatingTimeout");
+                    }
+                    UpdateProviderUi();
+                });
             }
-            DispatcherQueue.TryEnqueue(() =>
+            finally
             {
-                if (token.IsCancellationRequested || gen != _raveAltsPollGeneration)
-                    return;
-                _raveAltsPollingValidation = false;
-                _raveAltsPollCts?.Dispose();
-                _raveAltsPollCts = null;
-                if (_providerPanel == ProviderPanel.RaveAltsBuy)
-                {
-                    _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
-                        "ias.ravealts.buy.validatingTimeout");
-                }
-                UpdateProviderUi();
-            });
+                cts.Dispose();
+            }
         });
         UpdateProviderUi();
     }
@@ -1841,11 +1987,11 @@ public sealed partial class MainWindow
             return;
         _raveAltsPollGeneration++;
         _raveAltsPollingValidation = false;
+        _raveAltsHasPendingValidation = false;
         _raveAltsPendingValidationOrderId = null;
         var cts = _raveAltsPollCts;
         _raveAltsPollCts = null;
         try { cts?.Cancel(); } catch { }
-        cts?.Dispose();
         if (info != null)
             _raveAltsKeyInfo = info;
         _raveAltsHistory.Clear();
@@ -1860,7 +2006,7 @@ public sealed partial class MainWindow
                 ? ProviderStatus.Translatable(ProviderStatus.Tone.Warning, "ias.ravealts.buy.refunded",
                     RaveAltsClient.FormatCredits(match.Refunded))
                 : ProviderStatus.LiteralStatus(ProviderStatus.Tone.Success,
-                    $"Order {match.OrderId} resolved. Open Purchase History or Delivery to import the account(s).");
+                    $"Order {match.OrderId} resolved. Open Purchase History to import the account(s).");
             UpdateProviderUi();
             return;
         }
@@ -1871,12 +2017,25 @@ public sealed partial class MainWindow
                 _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
                     "ias.ravealts.buy.refunded", RaveAltsClient.FormatCredits(match.Refunded));
                 UpdateProviderUi();
-                await FetchRaveAltsStockAndBalanceAsync(true);
+                if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+                    await FetchRaveAltsStockAndBalanceAsync(true);
                 return;
             }
             _raveAltsLastPurchase = asPurchase;
             await DeliverRaveAltsPurchaseResultAsync(asPurchase);
         });
+    }
+
+    private void RaveAltsDismissValidation_Click(object sender, RoutedEventArgs e)
+    {
+        if (_providerOperationBusy || ViewModel.IsBusy || _raveAltsLoading || _raveAltsPurchasing)
+            return;
+        StopRaveAltsPolling();
+        _raveAltsHasPendingValidation = false;
+        _raveAltsPendingValidationOrderId = null;
+        _raveAltsStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Info,
+            "Cleared pending validation lock. Check Purchase History if the previous order completes later.");
+        UpdateProviderUi();
     }
 
     private async void RaveAltsCheckStatus_Click(object sender, RoutedEventArgs e)
@@ -1890,16 +2049,20 @@ public sealed partial class MainWindow
     private async Task PollValidatingOrderOnceCoreAsync()
     {
         string? orderId = _raveAltsPendingValidationOrderId;
+        // Stop background polling first so it cannot race and strand delivery resolution.
+        StopRaveAltsPolling();
         int gen = _raveAltsPollGeneration;
         _raveAltsLoading = true;
         _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Info, "ias.ravealts.buy.checkingStatus");
         UpdateProviderUi();
         try
         {
-            using var client = new RaveAltsClient(_settings.RaveAltsApiKey);
+            using var client = CreateRaveAltsClient(_settings.RaveAltsApiKey);
             List<RaveAltsHistoryEntry> entries = await client.GetHistoryAsync(
                 RaveAltsClient.DefaultHistoryLimit, _lifetime.Token);
-            RaveAltsHistoryEntry? match = RaveAltsClient.FindOrder(entries, orderId);
+            RaveAltsHistoryEntry? match = string.IsNullOrWhiteSpace(orderId)
+                ? null
+                : RaveAltsClient.FindOrder(entries, orderId);
             RaveAltsKeyInfo? info = null;
             try
             {
@@ -1915,10 +2078,17 @@ public sealed partial class MainWindow
             _raveAltsHistory.AddRange(entries);
             ClampRaveAltsHistorySelection();
             bool stillExpected = _raveAltsPollGeneration == gen
-                && (orderId == null ? _raveAltsPendingValidationOrderId == null
-                    : string.Equals(orderId, _raveAltsPendingValidationOrderId, StringComparison.Ordinal));
+                && _raveAltsHasPendingValidation
+                && string.Equals(orderId ?? "", _raveAltsPendingValidationOrderId ?? "", StringComparison.Ordinal);
             if (!stillExpected)
             {
+                UpdateProviderUi();
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(orderId))
+            {
+                _raveAltsStatus = ProviderStatus.LiteralStatus(ProviderStatus.Tone.Warning,
+                    "Order ID was unavailable; check Purchase History or click Dismiss Pending when ready.");
                 UpdateProviderUi();
                 return;
             }
@@ -1926,18 +2096,16 @@ public sealed partial class MainWindow
             {
                 _raveAltsPollGeneration++;
                 _raveAltsPollingValidation = false;
+                _raveAltsHasPendingValidation = false;
                 _raveAltsPendingValidationOrderId = null;
-                var cts = _raveAltsPollCts;
-                _raveAltsPollCts = null;
-                try { cts?.Cancel(); } catch { }
-                cts?.Dispose();
                 _raveAltsLoading = false;
                 if (match.IsRefunded)
                 {
                     _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning,
                         "ias.ravealts.buy.refunded", RaveAltsClient.FormatCredits(match.Refunded));
                     UpdateProviderUi();
-                    await FetchRaveAltsStockAndBalanceAsync(true);
+                    if (!_isShuttingDown && !_lifetime.IsCancellationRequested)
+                        await FetchRaveAltsStockAndBalanceAsync(true);
                     return;
                 }
                 var asPurchase = new RaveAltsPurchaseResult(match.Status, match.OrderId, match.AccountType,
@@ -1968,7 +2136,6 @@ public sealed partial class MainWindow
         var cts = _raveAltsPollCts;
         _raveAltsPollCts = null;
         try { cts?.Cancel(); } catch { }
-        cts?.Dispose();
         // Leaving the page stops background work, but the charge is still pending.
         _raveAltsPollingValidation = false;
         UpdateProviderUi();
@@ -2046,7 +2213,7 @@ public sealed partial class MainWindow
         if (_providerOperationBusy || ViewModel.IsBusy || _raveAltsLoading || _raveAltsPurchasing)
             return;
         RaveAltsPurchaseResult? last = _raveAltsLastPurchase;
-        if (last == null)
+        if (last == null || last.IsRefunded)
             return;
         List<string> payloads = last.ImportablePayloads();
         if (payloads.Count == 0)
@@ -2086,8 +2253,8 @@ public sealed partial class MainWindow
         List<string> lines = RaveAltsClient.ExtractCredentialLines(last.Accounts);
         if (lines.Count == 0)
             return;
-        CopyTextToClipboard(ProviderHttp.JoinLines(lines));
-        _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.copied", lines.Count);
+        if (CopyTextToClipboard(ProviderHttp.JoinLines(lines), sensitive: true))
+            _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.copied", lines.Count);
         UpdateProviderUi();
     }
 
@@ -2099,8 +2266,8 @@ public sealed partial class MainWindow
         List<string> lines = entry.CredentialLines();
         if (lines.Count == 0)
             return;
-        CopyTextToClipboard(ProviderHttp.JoinLines(lines));
-        _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.copied", lines.Count);
+        if (CopyTextToClipboard(ProviderHttp.JoinLines(lines), sensitive: true))
+            _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.copied", lines.Count);
         UpdateProviderUi();
     }
 
@@ -2117,6 +2284,8 @@ public sealed partial class MainWindow
 
     private async Task OpenRaveAltsAccountDataAsync(ProviderPanel returnPanel, IEnumerable<string> emails)
     {
+        if (_providerOperationBusy || ViewModel.IsBusy)
+            return;
         _raveAltsDataReturnPanel = returnPanel;
         PrepareRaveAltsAccountData(emails);
         RaveAltsEmailBox.Text = _raveAltsSavedEmailInput;
@@ -2134,8 +2303,9 @@ public sealed partial class MainWindow
         if (emails != null)
             _raveAltsContextEmails.AddRange(emails);
         _raveAltsSelectedEmailIndex = 0;
-        if (_raveAltsContextEmails.Count > 0)
-            _raveAltsSavedEmailInput = _raveAltsContextEmails[0];
+        _raveAltsSavedEmailInput = _raveAltsContextEmails.Count > 0
+            ? _raveAltsContextEmails[0]
+            : "";
         ClearRaveAltsAccountData();
     }
 
@@ -2145,7 +2315,7 @@ public sealed partial class MainWindow
         _raveAltsAccountData = null;
         _raveAltsAccountDataLines.Clear();
         _raveAltsDataPage = 0;
-        _raveAltsStatus = ProviderStatus.Empty;
+        _raveAltsDataStatus = ProviderStatus.Empty;
     }
 
     private void RaveAltsPrevEmail_Click(object sender, RoutedEventArgs e)
@@ -2183,7 +2353,7 @@ public sealed partial class MainWindow
         _raveAltsSavedEmailInput = email;
         if (email.Length == 0)
         {
-            _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Error, "ias.ravealts.data.enterEmail");
+            _raveAltsDataStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Error, "ias.ravealts.data.enterEmail");
             UpdateProviderUi();
             return;
         }
@@ -2192,11 +2362,11 @@ public sealed partial class MainWindow
         _raveAltsLoading = true;
         ClearRaveAltsAccountData();
         int version = _raveAltsDataVersion;
-        _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Info, "ias.ravealts.data.loading");
+        _raveAltsDataStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Info, "ias.ravealts.data.loading");
         UpdateProviderUi();
         try
         {
-            using var client = new RaveAltsClient(_settings.RaveAltsApiKey);
+            using var client = CreateRaveAltsClient(_settings.RaveAltsApiKey);
             RaveAltsAccountData data = await client.GetAccountDataAsync(email, _lifetime.Token);
             if (version != _raveAltsDataVersion)
                 return;
@@ -2205,19 +2375,19 @@ public sealed partial class MainWindow
             _raveAltsAccountDataLines.Clear();
             _raveAltsAccountDataLines.AddRange(lines);
             _raveAltsDataPage = 0;
-            _raveAltsStatus = lines.Count == 0
+            _raveAltsDataStatus = lines.Count == 0
                 ? ProviderStatus.Translatable(ProviderStatus.Tone.Info, "ias.ravealts.data.empty")
                 : ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.data.loaded", lines.Count);
         }
         catch (RaveAltsException ex) when (string.Equals(ex.ErrorType, "not_found", StringComparison.OrdinalIgnoreCase))
         {
             if (version == _raveAltsDataVersion)
-                _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning, "ias.ravealts.data.notFound");
+                _raveAltsDataStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Warning, "ias.ravealts.data.notFound");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             if (version == _raveAltsDataVersion)
-                _raveAltsStatus = TranslateStatus(ex);
+                _raveAltsDataStatus = TranslateStatus(ex);
             Log($"Failed to query RaveAlts account data ({ex.GetType().Name}).");
         }
         finally
@@ -2249,8 +2419,8 @@ public sealed partial class MainWindow
     {
         if (_raveAltsAccountData == null)
             return;
-        CopyTextToClipboard(_raveAltsAccountData.RawJson);
-        _raveAltsStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.data.copied");
+        if (CopyTextToClipboard(_raveAltsAccountData.RawJson, sensitive: true))
+            _raveAltsDataStatus = ProviderStatus.Translatable(ProviderStatus.Tone.Success, "ias.ravealts.data.copied");
         UpdateProviderUi();
     }
 
@@ -2277,7 +2447,7 @@ public sealed partial class MainWindow
             CloseButtonText = "Later",
             DefaultButton = ContentDialogButton.Primary
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary)
             return null;
         return await ImportProviderPayloadsCoreAsync(payloads, origin);
     }

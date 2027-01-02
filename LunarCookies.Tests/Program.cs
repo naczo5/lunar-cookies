@@ -121,12 +121,80 @@ var tests = new (string Name, Action Run)[]
     {
         Assert(ProcessFinder.IsGameTitle("OneClient 2.16.1 - Minecraft 26.4.1"));
         Assert(ProcessFinder.IsGameTitle("OneClient 2.16.1"));
+        Assert(ProcessFinder.IsGameTitle("OneClient 2.16.1-beta.1"));
+        Assert(ProcessFinder.IsGameTitle("OneClient 2.16.1 - Multiplayer"));
+        Assert(ProcessFinder.IsGameTitle("OneClient 2.16.1*"));
         Assert(ProcessFinder.IsGameTitle("OneClient"));
         Assert(ProcessFinder.IsGameTitle("Minecraft 1.8.9"));
         Assert(ProcessFinder.IsGameTitle("Lunar Client"));
         Assert(!ProcessFinder.IsGameTitle("OneClient Launcher"));
         Assert(!ProcessFinder.IsGameTitle("OneClient notes - IDE"));
         Assert(!ProcessFinder.IsGameTitle(""));
+        Assert(!ProcessFinder.IsGameTitle(null));
+    }),
+    ("CookieParser protects cookie headers, validates JSON JWTs and avoids truncation", () =>
+    {
+        // Cookie header with "localts" in email must stay a cookie header, not slice __Host-MSAAUTHP.
+        ParsedCookies header = CookieParser.FromText(
+            "MSPPre=localts123%40outlook.com; __Host-MSAAUTHP=11-M.C508_BL2.0.U.FAKE1234567890; uaid=abc");
+        Assert(header.Cookies.Count == 3 && string.IsNullOrEmpty(header.RefreshToken));
+
+        // JSON mcToken with non-Minecraft eyJ JWT must be rejected.
+        AssertThrows<CookieAuthException>(() =>
+            CookieParser.FromText("""{"mcToken":"eyJhbGciOiJub25lIn0.eyJmb28iOiJiYXIifQ.sig"}"""));
+
+        // Non-mcToken JSON refresh wrapper should parse cleanly without trailing quote/brace.
+        string refresh = "M.C512_BAY.0.U.MsaArtifacts.FAKE-TOKEN-12345678901234567890";
+        Assert(CookieParser.FromText("{\"refreshToken\":\"" + refresh + "\"}").RefreshToken == refresh);
+
+        // MCA token with key= prefix should not be intercepted as a cookie header.
+        string mca = FakeMcaJwt("2533274909086470", "c812a564-a9da-437f-a33c-a32760e3156f", "Sv2Void7vh");
+        Assert(CookieParser.FromText("token=" + mca).AccessToken == mca);
+
+        // Short M.C / prose with 0. must not be accepted as refresh tokens.
+        AssertThrows<CookieAuthException>(() => CookieParser.FromText("M.C"));
+        AssertThrows<CookieAuthException>(() =>
+            CookieParser.FromText("0. Follow these instructions to export your cookies from the browser"));
+
+        // Username containing "localts" still extracts refresh token.
+        Assert(CookieParser.FromText("localts_user:" + refresh).RefreshToken == refresh);
+
+        // Earlier short M. or 0. in note must not mask a real token later in the text.
+        string zeroToken = "0." + new string('Z', 50);
+        Assert(CookieParser.FromText("Note v2.0.1 by M.Smith: " + zeroToken).RefreshToken == zeroToken);
+    }),
+    ("ProfileImport handles Lunar object maps, non-string JSON ids, multi-field offline and CSV quotes", () =>
+    {
+        var lunar = ProfileImport.ReadText("""
+            {"accounts":{"local1":{"minecraftProfile":{"id":"01234567-89ab-cdef-8011-223344556677","name":"LunarUser"}}}}
+            """);
+        Assert(lunar.Count == 1 && !lunar[0].Offline && lunar[0].Name == "LunarUser");
+
+        var extra = ProfileImport.ReadText("""[{"name":"CrackedOne","note":"alt","id":42}]""");
+        Assert(extra.Count == 1 && extra[0].Offline && extra[0].Name == "CrackedOne");
+
+        var csv = ProfileImport.ReadText("name, uuid\n\"Steve\",\n\"Alex\",\"01234567-89ab-cdef-8011-223344556677\"");
+        Assert(csv.Count == 2 && csv[0].Offline && !csv[1].Offline);
+    }),
+    ("AccountStore LoadFailed, UpdateTokens rollback/detached ref and expired Microsoft NeedsSignIn", () =>
+    {
+        string brokenDir = Path.Combine(testRoot, "broken-flag");
+        Directory.CreateDirectory(brokenDir);
+        File.WriteAllText(Path.Combine(brokenDir, "accounts.json"), "{bad");
+        var brokenStore = new AccountStore(brokenDir);
+        Assert(brokenStore.LoadFailed);
+
+        string dir = Path.Combine(testRoot, "expired-ms");
+        var store = new AccountStore(dir);
+        string expiredJwt = FakeJwt(("xuid", "1"), ("exp", "1000000000"));
+        var ms = store.Upsert(new MinecraftProfile("OldSession", "0123456789abcdef8011223344556677", expiredJwt), "microsoft");
+        Assert(ms.IsSessionExpired && ms.NeedsSignIn && ms.SourceLabel == "Microsoft (expired)");
+
+        // Detached reference after Upsert still updates persisted entry cleanly.
+        var fresh = store.Upsert(new MinecraftProfile("OldSession", "0123456789abcdef8011223344556677", "token-1"), "microsoft");
+        store.UpdateTokens(ms, new MinecraftProfile("NewName", "0123456789abcdef8011223344556677", "token-2"));
+        Assert(new AccountStore(dir).Accounts.Single().AccessToken == "token-2");
+        Assert(fresh.Id == ms.Id);
     }),
     ("Localts labeled token", () =>
     {
@@ -298,7 +366,7 @@ var tests = new (string Name, Action Run)[]
     }),
     ("ProfileManager offline nickname change and UUID recalculation", () =>
     {
-        var store = new AccountStore(Path.Combine(testRoot, "settings"));
+        var store = new AccountStore(Path.Combine(testRoot, "settings-rename"));
         var account = new StoredAccount
         {
             Name = "OldPlayer",
@@ -321,7 +389,7 @@ var tests = new (string Name, Action Run)[]
     }),
     ("ProfileManager skin PNG validation", () =>
     {
-        var store = new AccountStore(Path.Combine(testRoot, "settings"));
+        var store = new AccountStore(Path.Combine(testRoot, "settings-skin"));
         var onlineAccount = new StoredAccount
         {
             Name = "OnlinePlayer",
@@ -341,7 +409,7 @@ var tests = new (string Name, Action Run)[]
     }),
     ("ProfileManager rejects skin upload for offline accounts", () =>
     {
-        var store = new AccountStore(Path.Combine(testRoot, "settings"));
+        var store = new AccountStore(Path.Combine(testRoot, "settings-offline-skin"));
         var cracked = new StoredAccount
         {
             Name = "CrackedPlayer",
@@ -359,22 +427,29 @@ var tests = new (string Name, Action Run)[]
 }.Concat(ProviderClientTests.GetTests()).ToArray();
 
 int failures = 0;
-foreach ((string name, Action run) in tests)
+try
 {
-    try
+    foreach ((string name, Action run) in tests)
     {
-        run();
-        Console.WriteLine($"PASS {name}");
+        try
+        {
+            run();
+            Console.WriteLine($"PASS {name}");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            Console.Error.WriteLine($"FAIL {name}: {ex.Message}");
+        }
     }
-    catch (Exception ex)
-    {
-        failures++;
-        Console.Error.WriteLine($"FAIL {name}: {ex.Message}");
-    }
-}
 
-Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed.");
-Directory.Delete(testRoot, recursive: true);
+    Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed.");
+}
+finally
+{
+    if (Directory.Exists(testRoot))
+        Directory.Delete(testRoot, recursive: true);
+}
 return failures == 0 ? 0 : 1;
 
 static void Assert(bool condition)

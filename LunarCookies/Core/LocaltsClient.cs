@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 
@@ -255,7 +256,7 @@ public sealed class LocaltsClient : IDisposable
     private async Task<LocaltsMe> GetMeCoreAsync(CancellationToken ct)
     {
         RequireApiKey();
-        using JsonDocument doc = await SendJsonAsync("GET", _baseUrl + "/me", null, null,
+        using JsonDocument doc = await SendJsonAsync("GET", _baseUrl + "/me", null,
             "GET /v1/me", ct).ConfigureAwait(false);
         try
         {
@@ -269,7 +270,7 @@ public sealed class LocaltsClient : IDisposable
 
     public async Task<List<LocaltsProduct>> GetProductsAsync(CancellationToken ct = default)
     {
-        using JsonDocument doc = await SendJsonAsync("GET", _baseUrl + "/products", null, null,
+        using JsonDocument doc = await SendJsonAsync("GET", _baseUrl + "/products", null,
             "GET /v1/products", ct).ConfigureAwait(false);
         try
         {
@@ -284,11 +285,14 @@ public sealed class LocaltsClient : IDisposable
     public async Task<LocaltsPurchaseResult> PurchaseAsync(string productId, int amount, CancellationToken ct = default)
     {
         RequireApiKey();
+        string trimmedProductId = productId?.Trim() ?? "";
+        if (trimmedProductId.Length == 0)
+            throw new ArgumentException("Product ID must not be empty.", nameof(productId));
         if (amount < 1)
             throw new ArgumentOutOfRangeException(nameof(amount), "Amount must be at least 1: " + amount);
-        string path = _baseUrl + "/products/" + UrlEncode(productId) + "/purchase?amount="
+        string path = _baseUrl + "/products/" + UrlEncode(trimmedProductId) + "/purchase?amount="
             + amount.ToString(CultureInfo.InvariantCulture);
-        using JsonDocument doc = await SendJsonAsync("POST", path, null, null,
+        using JsonDocument doc = await SendJsonAsync("POST", path, null,
             "POST /v1/products/.../purchase", ct).ConfigureAwait(false);
         try
         {
@@ -307,7 +311,7 @@ public sealed class LocaltsClient : IDisposable
         int safeSize = Math.Max(1, Math.Min(100, size));
         string url = _baseUrl + "/orders?page=" + safePage.ToString(CultureInfo.InvariantCulture)
             + "&size=" + safeSize.ToString(CultureInfo.InvariantCulture);
-        using JsonDocument doc = await SendJsonAsync("GET", url, null, null,
+        using JsonDocument doc = await SendJsonAsync("GET", url, null,
             "GET /v1/orders", ct).ConfigureAwait(false);
         try
         {
@@ -343,7 +347,7 @@ public sealed class LocaltsClient : IDisposable
     {
         RequireApiKey();
         string url = _baseUrl + "/orders/get-order?id=" + UrlEncode(orderId?.Trim() ?? "");
-        using JsonDocument doc = await SendJsonAsync("GET", url, null, null,
+        using JsonDocument doc = await SendJsonAsync("GET", url, null,
             "GET /v1/orders/get-order", ct).ConfigureAwait(false);
         try
         {
@@ -364,11 +368,16 @@ public sealed class LocaltsClient : IDisposable
         CancellationToken ct = default)
     {
         RequireApiKey();
-        string url = _baseUrl + "/orders/" + UrlEncode(orderId?.Trim() ?? "") + "/replace";
+        string trimmedOrderId = orderId?.Trim() ?? "";
+        if (trimmedOrderId.Length == 0)
+            throw new ArgumentException("Order ID must not be empty.", nameof(orderId));
+        if (amount < 1)
+            throw new ArgumentOutOfRangeException(nameof(amount), "Amount must be at least 1: " + amount);
+
+        string url = _baseUrl + "/orders/" + UrlEncode(trimmedOrderId) + "/replace";
         string boundary = "----CookieIASBoundary" + Guid.NewGuid().ToString("N");
-        byte[] body = BuildMultipartBody(boundary, details, amount, issue, files ?? Array.Empty<string>());
-        string contentType = "multipart/form-data; boundary=" + boundary;
-        using JsonDocument doc = await SendJsonAsync("POST", url, body, contentType,
+        using MultipartFormDataContent content = BuildMultipartContent(boundary, details, amount, issue, files ?? Array.Empty<string>());
+        using JsonDocument doc = await SendJsonAsync("POST", url, content,
             "POST /v1/orders/.../replace", ct).ConfigureAwait(false);
         try
         {
@@ -405,30 +414,25 @@ public sealed class LocaltsClient : IDisposable
         return new LocaltsException(message, "ias.error.localts.failed", message);
     }
 
-    private async Task<JsonDocument> SendJsonAsync(string method, string url, byte[]? body,
-        string? contentType, string operation, CancellationToken ct)
+    private async Task<JsonDocument> SendJsonAsync(string method, string url, HttpContent? content,
+        string operation, CancellationToken ct)
     {
         try
         {
             using var req = new HttpRequestMessage(new HttpMethod(method), url);
             if (_apiKey.Length > 0)
                 req.Headers.TryAddWithoutValidation("X-API-Key", _apiKey);
-            if (body != null)
-            {
-                var content = new ByteArrayContent(body);
-                if (!string.IsNullOrEmpty(contentType))
-                    content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+            if (content != null)
                 req.Content = content;
-            }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeoutMs);
             using HttpResponseMessage resp = await _http.SendAsync(req, timeout.Token).ConfigureAwait(false);
             int code = (int)resp.StatusCode;
             if (code < 200 || code >= 300)
-                await HandleHttpErrorAsync(resp, code, ct).ConfigureAwait(false);
+                await HandleHttpErrorAsync(resp, code, timeout.Token).ConfigureAwait(false);
 
-            string respBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string respBody = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             JsonDocument doc = JsonDocument.Parse(respBody);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
@@ -685,50 +689,66 @@ public sealed class LocaltsClient : IDisposable
     private static string UrlEncode(string? value) =>
         Uri.EscapeDataString(value ?? "");
 
-    private static byte[] BuildMultipartBody(string boundary, string details, int amount,
+    private static MultipartFormDataContent BuildMultipartContent(string boundary, string details, int amount,
         string? issue, IReadOnlyList<string> files)
     {
-        using var stream = new MemoryStream();
-        void WriteText(string text)
+        var multipart = new MultipartFormDataContent(boundary);
+        try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(text);
-            stream.Write(bytes, 0, bytes.Length);
-        }
-        void AppendField(string name, string value)
-        {
-            WriteText("--" + boundary + "\r\n");
-            WriteText("Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n");
-            WriteText(value);
-            WriteText("\r\n");
-        }
+            void AddField(string name, string value)
+            {
+                var field = new ByteArrayContent(Encoding.UTF8.GetBytes(value));
+                field.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+                {
+                    Name = "\"" + name + "\""
+                };
+                multipart.Add(field);
+            }
 
-        AppendField("details", details ?? "");
-        AppendField("amount", amount.ToString(CultureInfo.InvariantCulture));
-        if (!string.IsNullOrWhiteSpace(issue))
-            AppendField("issue", issue.Trim());
-        foreach (string path in files)
-        {
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                continue;
-            try
+            AddField("details", details ?? "");
+            AddField("amount", amount.ToString(CultureInfo.InvariantCulture));
+            if (!string.IsNullOrWhiteSpace(issue))
+                AddField("issue", issue.Trim());
+
+            foreach (string path in files)
             {
-                string filename = Path.GetFileName(path).Replace("\"", "_");
-                string mime = GuessMimeType(path);
-                WriteText("--" + boundary + "\r\n");
-                WriteText("Content-Disposition: form-data; name=\"files\"; filename=\"" + filename + "\"\r\n");
-                WriteText("Content-Type: " + mime + "\r\n\r\n");
-                byte[] fileBytes = File.ReadAllBytes(path);
-                stream.Write(fileBytes, 0, fileBytes.Length);
-                WriteText("\r\n");
+                if (string.IsNullOrWhiteSpace(path))
+                    continue;
+                if (!File.Exists(path))
+                {
+                    throw new LocaltsException("Proof file not found.",
+                        "ias.error.localts.failed", "Proof file not found.");
+                }
+                try
+                {
+                    string filename = Path.GetFileName(path)
+                        .Replace("\"", "_")
+                        .Replace("\r", "_")
+                        .Replace("\n", "_");
+                    var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        bufferSize: 81920, useAsync: true);
+                    var fileContent = new StreamContent(stream);
+                    fileContent.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+                    {
+                        Name = "\"files\"",
+                        FileName = "\"" + filename + "\""
+                    };
+                    fileContent.Headers.ContentType = new MediaTypeHeaderValue(GuessMimeType(path));
+                    multipart.Add(fileContent);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new LocaltsException("Unable to read proof file.",
+                        "ias.error.localts.failed", "Unable to read proof file.");
+                }
             }
-            catch (IOException)
-            {
-                throw new LocaltsException("Unable to read proof file.",
-                    "ias.error.localts.failed", "Unable to read proof file.");
-            }
+            return multipart;
         }
-        WriteText("--" + boundary + "--\r\n");
-        return stream.ToArray();
+        catch
+        {
+            multipart.Dispose();
+            throw;
+        }
     }
 
     private static string GuessMimeType(string path) =>

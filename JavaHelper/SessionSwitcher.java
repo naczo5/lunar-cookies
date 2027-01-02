@@ -93,17 +93,34 @@ public final class SessionSwitcher {
             minecraftInstance = findMinecraftInstance(mcClass);
             if (minecraftInstance == null) return "Minecraft instance is null";
             minecraftClass = mcClass;
-            screenField = findScreenField(mcClass);
-            setScreenMethod = screenField == null ? null : findSetScreenMethod(mcClass, screenField);
+            screenField = findNamedScreenField(mcClass);
             // Recent official-name clients moved the screen to Minecraft.gui.screen().
-            guiField = screenField == null ? findField(mcClass, "gui") : null;
-            guiScreen = guiField == null ? null : findNoArgMethod(guiField.getType(), "screen");
-            if (guiScreen != null && looksLikeScreenClass(guiScreen.getReturnType())) {
-                guiField.setAccessible(true);
-                guiScreen.setAccessible(true);
-            } else {
-                guiScreen = null;
+            // Check gui.screen() before falling back to an unnamed structural *Screen scan.
+            guiField = null;
+            guiScreen = null;
+            if (screenField == null) {
+                Field candidateGui = findField(mcClass, "gui");
+                if (candidateGui != null && !Modifier.isStatic(candidateGui.getModifiers())) {
+                    Method candidateScreen = findNoArgMethod(candidateGui.getType(), "screen");
+                    if (candidateScreen != null
+                            && !Modifier.isStatic(candidateScreen.getModifiers())
+                            && looksLikeScreenClass(candidateScreen.getReturnType())) {
+                        try {
+                            candidateGui.setAccessible(true);
+                            candidateScreen.setAccessible(true);
+                            guiField = candidateGui;
+                            guiScreen = candidateScreen;
+                        } catch (Throwable ignored) {
+                            guiField = null;
+                            guiScreen = null;
+                        }
+                    }
+                }
             }
+            if (screenField == null && guiScreen == null) {
+                screenField = findUniqueScreenField(mcClass);
+            }
+            setScreenMethod = screenField == null ? null : findSetScreenMethod(mcClass, screenField);
 
             sessionField = findNamedSessionField(mcClass);
             if (sessionField == null) {
@@ -314,11 +331,25 @@ public final class SessionSwitcher {
             scheduleMethod.invoke(minecraftInstance, task);
             task.get(4, TimeUnit.SECONDS);
             return true;
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            if (!task.cancel(false)) {
+                // Task already started on the game thread; check if it finished cleanly.
+                try {
+                    task.get(500, TimeUnit.MILLISECONDS);
+                    return true;
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception ignored) {}
+            }
+            return false;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-        } catch (Exception ignored) {}
-        task.cancel(false);
-        return false;
+            task.cancel(false);
+            return false;
+        } catch (Exception ignored) {
+            task.cancel(false);
+            return false;
+        }
     }
 
     private static Object createSession(String name, String uuidText, String token) throws Exception {
@@ -647,6 +678,7 @@ public final class SessionSwitcher {
                  current = current.getSuperclass()) {
                 try {
                     Method method = current.getDeclaredMethod(name, Runnable.class);
+                    if (Modifier.isStatic(method.getModifiers())) continue;
                     method.setAccessible(true);
                     return method;
                 } catch (Throwable ignored) {}
@@ -766,7 +798,7 @@ public final class SessionSwitcher {
         Object screen = createLegacyConnectingScreen(connectingClass, parent, host, port, combined);
         if (screen == null) return false;
         Method setter = setScreenMethod;
-        if (setter == null) setter = findSetScreenMethod(minecraftClass, screenField);
+        if (setter == null && screenField != null) setter = findSetScreenMethod(minecraftClass, screenField);
         if (setter == null) setter = findSetScreenFor(minecraftClass, screen.getClass());
         if (setter == null) return false;
         setter.setAccessible(true);
@@ -919,7 +951,7 @@ public final class SessionSwitcher {
         }
     }
 
-    private static Field findScreenField(Class<?> owner) {
+    private static Field findNamedScreenField(Class<?> owner) {
         String[] names = {"currentScreen", "screen", "field_71462_r", "f_70816363", "m", "field_1755", "field_1752"};
         for (int i = 0; i < names.length; i++) {
             Field field = findField(owner, names[i]);
@@ -929,6 +961,10 @@ public final class SessionSwitcher {
                 return field;
             }
         }
+        return null;
+    }
+
+    private static Field findUniqueScreenField(Class<?> owner) {
         Field only = null;
         for (Class<?> current = owner; current != null && current != Object.class;
              current = current.getSuperclass()) {
@@ -1498,7 +1534,9 @@ public final class SessionSwitcher {
     public static synchronized String patchCosmetics() {
         try {
             ClassLoader cl = findLunarClassLoader();
-            if (!canLoadCosmetics(cl)) return "error:Lunar Client cosmetics unavailable";
+            Object wsClientInstance = findWebSocketClient(cl);
+            if (!canLoadCosmetics(cl) && wsClientInstance == null)
+                return "error:Lunar Client cosmetics unavailable";
 
             // Ensure initial default save files exist in prometheus/saved/
             ensureSavedFiles(cl);
@@ -1508,7 +1546,6 @@ public final class SessionSwitcher {
 
             // Strategy 1: Install Netty & WebSocket Transport Interceptors (Bypasses Obfuscation)
             int nettyHooks = installNettyInterceptors(cl);
-            Object wsClientInstance = findWebSocketClient(cl);
             int wsHooks = installWebSocketInterceptor(cl, wsClientInstance);
             if (nettyHooks > 0 || wsHooks > 0) {
                 patchedCount += (nettyHooks + wsHooks);

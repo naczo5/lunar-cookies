@@ -150,7 +150,8 @@ public static class ProfileManager
     internal static bool ReadNameEligibility(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.TryGetProperty("nameChangeAllowed", out var allowed)
+        if (doc.RootElement.ValueKind == JsonValueKind.Object
+            && doc.RootElement.TryGetProperty("nameChangeAllowed", out var allowed)
             && allowed.ValueKind is JsonValueKind.True or JsonValueKind.False)
             return allowed.GetBoolean();
         throw new InvalidDataException("Minecraft did not report name-change eligibility.");
@@ -178,9 +179,7 @@ public static class ProfileManager
             if (store.Accounts.Any(other => other.Id != account.Id && other.IsOffline
                 && other.Uuid.Replace("-", "").Equals(newId, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("An offline account already uses that name.");
-            account.Name = trimmed;
-            account.Uuid = newId;
-            store.Save();
+            store.UpdateName(account, trimmed, newId);
             return;
         }
 
@@ -195,8 +194,7 @@ public static class ProfileManager
         int code = (int)resp.StatusCode;
         if (code == 200)
         {
-            account.Name = trimmed;
-            store.Save();
+            store.UpdateName(account, trimmed);
             return;
         }
 

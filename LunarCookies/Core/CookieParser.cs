@@ -83,11 +83,16 @@ public static class CookieParser
         new(@"^(\S+)\s+(TRUE|FALSE)\s+(\S+)\s+(TRUE|FALSE)\s+(\d+)\s+(\S+)(?:\s+(.*))?$",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
+    public const int MaxFileBytes = 8 * 1024 * 1024;
+
     public static ParsedCookies FromPath(string path)
     {
         string normalized = NormalizePath(path);
         try
         {
+            var info = new FileInfo(normalized);
+            if (info.Exists && info.Length > MaxFileBytes)
+                throw new CookieAuthException("Cookie/token file exceeds the 8 MiB limit.");
             string text = File.ReadAllText(normalized);
             return FromText(text);
         }
@@ -104,16 +109,18 @@ public static class CookieParser
             return FromNetscape(trimmed);
         if (TryExtractMcTokenJson(trimmed, out string? jsonToken) && !string.IsNullOrWhiteSpace(jsonToken))
         {
-            return jsonToken.StartsWith("eyJ", StringComparison.Ordinal)
+            return IsMinecraftAccessToken(jsonToken)
                 ? FromMca(jsonToken)
                 : new ParsedCookies(new Dictionary<string, CookieEntry>(), jsonToken);
         }
+        if (trimmed.Contains("__Host-MSAAUTH", StringComparison.Ordinal) && LooksLikeCookieHeader(trimmed))
+            return FromCookieHeader(trimmed);
         if (LooksLikeLocalts(trimmed))
             return FromLocalts(trimmed);
-        if (LooksLikeCookieHeader(trimmed))
-            return FromCookieHeader(trimmed);
         if (TryExtractMcaToken(trimmed, out string? mca) && !string.IsNullOrWhiteSpace(mca))
             return FromMca(mca);
+        if (LooksLikeCookieHeader(trimmed))
+            return FromCookieHeader(trimmed);
         if (trimmed.Contains('\t'))
             return FromNetscape(trimmed);
 
@@ -121,17 +128,62 @@ public static class CookieParser
             "Unrecognized cookie format. Use a Netscape cookie file, semicolon-separated cookie header, Localts token file, or Minecraft access-token (eyJ...) file.");
     }
 
+    private static readonly string[] JsonTokenKeys =
+    {
+        "mcToken", "refreshToken", "refresh_token", "accessToken", "access_token", "token"
+    };
+
     private static bool TryExtractMcTokenJson(string text, out string? token)
     {
         token = null;
-        if (!text.Contains("mcToken", StringComparison.Ordinal))
+        if (!text.StartsWith('{') || !text.EndsWith('}'))
+        {
+            if (!text.Contains("mcToken", StringComparison.Ordinal))
+                return false;
+            var match = System.Text.RegularExpressions.Regex.Match(
+                text, "\"mcToken\"\\s*:\\s*\"([^\"]+)\"");
+            if (!match.Success)
+                return false;
+            return TryValidateJsonTokenCandidate(match.Groups[1].Value, out token);
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+            foreach (string key in JsonTokenKeys)
+            {
+                if (doc.RootElement.TryGetProperty(key, out var prop)
+                    && prop.ValueKind == System.Text.Json.JsonValueKind.String
+                    && TryValidateJsonTokenCandidate(prop.GetString(), out token))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            if (text.Contains("mcToken", StringComparison.Ordinal))
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(
+                    text, "\"mcToken\"\\s*:\\s*\"([^\"]+)\"");
+                if (match.Success)
+                    return TryValidateJsonTokenCandidate(match.Groups[1].Value, out token);
+            }
+        }
+        return false;
+    }
+
+    private static bool TryValidateJsonTokenCandidate(string? raw, out string? token)
+    {
+        token = null;
+        if (string.IsNullOrWhiteSpace(raw))
             return false;
-        var match = System.Text.RegularExpressions.Regex.Match(
-            text, "\"mcToken\"\\s*:\\s*\"([^\"]+)\"");
-        if (!match.Success)
+        string value = StripTokenPrefix(raw);
+        if (HasWhitespaceOrControl(value))
             return false;
-        string value = StripTokenPrefix(match.Groups[1].Value);
-        if (value.StartsWith("eyJ", StringComparison.Ordinal) || LooksLikeLocaltsRefreshToken(value))
+        if (IsMinecraftAccessToken(value) || LooksLikeLocaltsRefreshToken(value))
         {
             token = value;
             return true;
@@ -266,29 +318,17 @@ public static class CookieParser
 
     private static bool LooksLikeLocalts(string text)
     {
+        bool hasAuthCookie = text.Contains("__Host-MSAAUTH", StringComparison.Ordinal);
         foreach (string line in text.Split('\n'))
         {
             string t = line.Trim();
             if (string.IsNullOrEmpty(t) || t.StartsWith('#'))
                 continue;
-            if (t.Contains("Localts", StringComparison.OrdinalIgnoreCase))
-                return true;
-            string candidate = StripTokenPrefix(t);
-            if (LooksLikeLocaltsRefreshToken(candidate))
-                return true;
-            if (t.Contains('\t'))
-                continue;
             if (t.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
                 continue;
-            int sep = t.IndexOf(':');
-            if (sep > 0 && LooksLikeLocaltsRefreshToken(StripTokenPrefix(t[(sep + 1)..].Trim())))
+            if (TryExtractTokenFromLine(t) != null)
                 return true;
-            int lastSep = t.LastIndexOf(':');
-            if (lastSep > sep && lastSep < t.Length - 1
-                && LooksLikeLocaltsRefreshToken(StripTokenPrefix(t[(lastSep + 1)..].Trim())))
-                return true;
-            int eq = t.IndexOf('=');
-            if (eq > 0 && LooksLikeLocaltsRefreshToken(StripTokenPrefix(t[(eq + 1)..].Trim())))
+            if (!hasAuthCookie && t.Contains("Localts", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -307,84 +347,128 @@ public static class CookieParser
         foreach (string line in text.Split('\n'))
         {
             string t = line.Trim();
-            if (string.IsNullOrEmpty(t) || t.StartsWith('#') || t.Contains("Localts", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(t) || t.StartsWith('#'))
                 continue;
             if (t.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
                 continue;
 
-            int sep = t.IndexOf(':');
-            if (sep > 0)
-            {
-                string value = StripTokenPrefix(t[(sep + 1)..].Trim());
-                if (LooksLikeLocaltsRefreshToken(value))
-                    return value;
-            }
-            int lastSep = t.LastIndexOf(':');
-            if (lastSep > sep && lastSep < t.Length - 1)
-            {
-                string value = StripTokenPrefix(t[(lastSep + 1)..].Trim());
-                if (LooksLikeLocaltsRefreshToken(value))
-                    return value;
-            }
-
-            int eq = t.IndexOf('=');
-            if (eq > 0)
-            {
-                string value = StripTokenPrefix(t[(eq + 1)..].Trim());
-                if (LooksLikeLocaltsRefreshToken(value))
-                    return value;
-            }
-
-            string wholeLine = StripTokenPrefix(t);
-            if (LooksLikeLocaltsRefreshToken(wholeLine))
-                return wholeLine;
+            string? extracted = TryExtractTokenFromLine(t);
+            if (extracted != null)
+                return extracted;
         }
 
-        int mc = IndexOfTokenPrefix(text);
-        if (mc < 0)
-            return null;
-
-        int end = mc;
-        while (end < text.Length)
+        // Fallback scan: check all token-prefix occurrences in document order,
+        // ignoring matches inside __Host-MSAAUTH cookie values and stopping at delimiters.
+        string? best = null;
+        int bestPos = int.MaxValue;
+        foreach (string prefix in new[] { MsaTokenPrefix, "M.", "0." })
         {
-            char c = text[end];
-            if (c is '\n' or '\r' or ' ' or '\t')
-                break;
-            end++;
+            int searchFrom = 0;
+            while (searchFrom < text.Length)
+            {
+                int pos = text.IndexOf(prefix, searchFrom, StringComparison.Ordinal);
+                if (pos < 0 || pos >= bestPos)
+                    break;
+                searchFrom = pos + prefix.Length;
+
+                // Ensure prefix starts at a token boundary (not inside another identifier/token).
+                if (pos > 0)
+                {
+                    char prev = text[pos - 1];
+                    if (char.IsLetterOrDigit(prev) || prev is '_' or '-' or '.')
+                        continue;
+                }
+
+                // Skip matches inside a __Host-MSAAUTH(P) cookie line.
+                int lineStart = text.LastIndexOf('\n', pos);
+                int lineEnd = text.IndexOf('\n', pos);
+                string enclosingLine = text[(lineStart + 1)..(lineEnd < 0 ? text.Length : lineEnd)];
+                if (enclosingLine.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
+                    continue;
+
+                int end = pos;
+                while (end < text.Length)
+                {
+                    char c = text[end];
+                    if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '"' or '\'' or ',' or '}' or ']' or ';')
+                        break;
+                    end++;
+                }
+                string candidate = StripTokenPrefix(text[pos..end]);
+                if (LooksLikeLocaltsRefreshToken(candidate))
+                {
+                    best = candidate;
+                    bestPos = pos;
+                    break;
+                }
+            }
         }
-        string token = StripTokenPrefix(text[mc..end].Trim());
-        return LooksLikeLocaltsRefreshToken(token) ? token : null;
+        return best;
     }
 
-    private static int IndexOfTokenPrefix(string value)
+    private static string? TryExtractTokenFromLine(string t)
     {
-        int mc = value.IndexOf(MsaTokenPrefix, StringComparison.Ordinal);
-        if (mc >= 0)
-            return mc;
-        int m = value.IndexOf("M.", StringComparison.Ordinal);
-        if (m >= 0)
-            return m;
-        return value.IndexOf("0.", StringComparison.Ordinal);
+        string wholeLine = StripTokenPrefix(t);
+        if (LooksLikeLocaltsRefreshToken(wholeLine))
+            return wholeLine;
+        if (t.Contains('\t'))
+            return null;
+
+        int sep = t.IndexOf(':');
+        if (sep > 0)
+        {
+            string value = StripTokenPrefix(t[(sep + 1)..].Trim());
+            if (LooksLikeLocaltsRefreshToken(value))
+                return value;
+        }
+        int lastSep = t.LastIndexOf(':');
+        if (lastSep > sep && lastSep < t.Length - 1)
+        {
+            string value = StripTokenPrefix(t[(lastSep + 1)..].Trim());
+            if (LooksLikeLocaltsRefreshToken(value))
+                return value;
+        }
+
+        int eq = t.IndexOf('=');
+        if (eq > 0)
+        {
+            string value = StripTokenPrefix(t[(eq + 1)..].Trim());
+            if (LooksLikeLocaltsRefreshToken(value))
+                return value;
+        }
+        return null;
     }
 
     private static string StripTokenPrefix(string value)
     {
         string next = value.Trim();
-        if (next.Length >= 2 && next[0] == '"' && next[^1] == '"')
+        if (next.Length >= 2 && ((next[0] == '"' && next[^1] == '"') || (next[0] == '\'' && next[^1] == '\'')))
             next = next[1..^1].Trim();
         if (next.StartsWith("MCToken ", StringComparison.OrdinalIgnoreCase))
             next = next["MCToken ".Length..].Trim();
         if (next.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             next = next["Bearer ".Length..].Trim();
-        if (next.Length >= 2 && next[0] == '"' && next[^1] == '"')
+        if (next.Length >= 2 && ((next[0] == '"' && next[^1] == '"') || (next[0] == '\'' && next[^1] == '\'')))
             next = next[1..^1].Trim();
         return next;
     }
 
+    private static bool HasWhitespaceOrControl(string value)
+    {
+        foreach (char c in value)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c))
+                return true;
+        }
+        return false;
+    }
+
     private static bool LooksLikeLocaltsRefreshToken(string value)
     {
+        if (string.IsNullOrEmpty(value) || HasWhitespaceOrControl(value))
+            return false;
         if (value.StartsWith(MsaTokenPrefix, StringComparison.Ordinal))
-            return true;
+            return value.Length >= 10;
         if (value.StartsWith("M.", StringComparison.Ordinal) || value.StartsWith("0.", StringComparison.Ordinal))
             return value.Length > 40;
         return false;

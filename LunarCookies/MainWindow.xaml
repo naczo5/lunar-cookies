@@ -626,6 +626,9 @@
                               Style="{StaticResource BrandButtonStyle}" Click="RaveAltsBuyConfirm_Click"/>
                       <Button x:Name="RaveAltsCheckStatusButton" Content="Check Validation Status"
                               Visibility="Collapsed" Click="RaveAltsCheckStatus_Click"/>
+                      <Button x:Name="RaveAltsDismissValidationButton" Content="Dismiss Pending"
+                              Visibility="Collapsed" Style="{StaticResource CardButtonStyle}"
+                              Click="RaveAltsDismissValidation_Click"/>
                       <Button Content="Refresh stock" Click="RaveAltsRefreshStock_Click"/>
                       <Button Content="Back" Style="{StaticResource CardButtonStyle}"
                               Click="RaveAltsBuyBack_Click"/>
@@ -1175,7 +1178,6 @@
                             HorizontalAlignment="Stretch"
                             IsEnabled="{Binding IsNotBusy}"
                             ItemsSource="{Binding Accounts}"
-                            SelectedItem="{Binding SelectedAccount, Mode=OneWay}"
                             SelectionChanged="SettingsAccount_SelectionChanged"
                             DisplayMemberPath="Account.DisplayLabel"
                             PlaceholderText="Select an account to manage..."/>

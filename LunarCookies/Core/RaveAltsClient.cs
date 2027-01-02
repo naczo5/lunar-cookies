@@ -125,6 +125,9 @@ public sealed class RaveAltsKeyInfo
     public long Timestamp { get; }
 
     public string FormattedCredits() => RaveAltsClient.FormatCredits(AvailableCredits);
+
+    public override string ToString() =>
+        $"RaveAltsKeyInfo[credits={FormattedCredits()}, key={KeyMasked}]";
 }
 
 public sealed class RaveAltsAccount
@@ -400,10 +403,9 @@ public sealed class RaveAltsClient : IDisposable
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not RaveAltsException and not OperationCanceledException)
         {
-            throw new RaveAltsException("Failed to parse RaveAlts stock: " + ex.Message, ex,
-                "ias.error.ravealts.failed", ex.Message);
+            throw BuildParseException("stock", ex);
         }
     }
 
@@ -422,10 +424,9 @@ public sealed class RaveAltsClient : IDisposable
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw new RaveAltsException("Failed to parse RaveAlts key info: " + ex.Message, ex,
-                "ias.error.ravealts.failed", ex.Message);
+            throw BuildParseException("key info", ex);
         }
     }
 
@@ -460,10 +461,9 @@ public sealed class RaveAltsClient : IDisposable
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw new RaveAltsException("Failed to parse RaveAlts purchase result: " + ex.Message, ex,
-                "ias.error.ravealts.failed", ex.Message);
+            throw BuildParseException("purchase result", ex);
         }
     }
 
@@ -487,10 +487,9 @@ public sealed class RaveAltsClient : IDisposable
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw new RaveAltsException("Failed to parse RaveAlts account data: " + ex.Message, ex,
-                "ias.error.ravealts.failed", ex.Message);
+            throw BuildParseException("account data", ex);
         }
     }
 
@@ -512,10 +511,9 @@ public sealed class RaveAltsClient : IDisposable
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw new RaveAltsException("Failed to parse RaveAlts history: " + ex.Message, ex,
-                "ias.error.ravealts.failed", ex.Message);
+            throw BuildParseException("history", ex);
         }
     }
 
@@ -539,9 +537,9 @@ public sealed class RaveAltsClient : IDisposable
             using HttpResponseMessage resp = await _http.SendAsync(req, timeout.Token).ConfigureAwait(false);
             int code = (int)resp.StatusCode;
             if (code < 200 || code >= 300)
-                await HandleHttpErrorAsync(resp, code, ct).ConfigureAwait(false);
+                await HandleHttpErrorAsync(resp, code, timeout.Token).ConfigureAwait(false);
 
-            string respBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string respBody = await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(respBody))
                 throw new JsonException("Received empty response body from " + operation);
 
@@ -559,35 +557,54 @@ public sealed class RaveAltsClient : IDisposable
         {
             throw BuildNetworkException("RaveAlts request timed out.", ex);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             string rawMsg = ex.Message ?? "";
-            bool containsKey = _apiKey.Length > 0 && rawMsg.Contains(_apiKey, StringComparison.Ordinal);
-            string safeMsg = ScrubApiKey(rawMsg);
-            throw new RaveAltsException("RaveAlts request failed: " + safeMsg, containsKey ? null : ex,
+            bool containsSecret = ContainsSensitiveData(ex.ToString());
+            string safeMsg = ScrubText(rawMsg);
+            throw new RaveAltsException("RaveAlts request failed: " + safeMsg, containsSecret ? null : ex,
                 "ias.error.ravealts.network", safeMsg);
         }
     }
 
+    private RaveAltsException BuildParseException(string operation, Exception ex)
+    {
+        string safeMsg = $"Invalid RaveAlts response for {operation}.";
+        return new RaveAltsException(safeMsg, ContainsSensitiveData(ex.ToString()) ? null : ex,
+            "ias.error.ravealts.failed", safeMsg);
+    }
+
     private RaveAltsException BuildNetworkException(string message, Exception? cause)
     {
-        string safeMsg = ScrubApiKey(message);
-        return new RaveAltsException("RaveAlts request failed: " + safeMsg, cause,
+        string safeMsg = ScrubText(message);
+        bool dropCause = cause != null && ContainsSensitiveData(cause.ToString());
+        return new RaveAltsException("RaveAlts request failed: " + safeMsg, dropCause ? null : cause,
             "ias.error.ravealts.network", safeMsg);
+    }
+
+    private bool ContainsSensitiveData(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+        if (_apiKey.Length > 0 && text.Contains(_apiKey, StringComparison.Ordinal))
+            return true;
+        return IsSensitiveValue(text)
+            || text.Contains("__Host-MSAAUTH", StringComparison.Ordinal)
+            || text.Contains("M.C", StringComparison.Ordinal)
+            || text.Contains("eyJ", StringComparison.Ordinal);
     }
 
     private RaveAltsException ScrubException(RaveAltsException ex)
     {
-        if (_apiKey.Length == 0)
-            return ex;
         string message = ex.Message ?? "";
-        bool needsScrub = message.Contains(_apiKey, StringComparison.Ordinal);
+        bool needsScrub = ContainsSensitiveData(message)
+            || (ex.InnerException != null && ContainsSensitiveData(ex.InnerException.ToString()));
         object[] args = ex.Args;
         if (!needsScrub && args.Length > 0)
         {
             foreach (object arg in args)
             {
-                if (arg is string text && text.Contains(_apiKey, StringComparison.Ordinal))
+                if (arg is string text && ContainsSensitiveData(text))
                 {
                     needsScrub = true;
                     break;
@@ -598,16 +615,21 @@ public sealed class RaveAltsClient : IDisposable
             return ex;
         var cleanArgs = new object[args.Length];
         for (int i = 0; i < cleanArgs.Length; i++)
-            cleanArgs[i] = args[i] is string text ? ScrubApiKey(text) : args[i];
-        return RaveAltsException.ApiError(ScrubApiKey(message), ex.ErrorType, ex.HttpStatus,
+            cleanArgs[i] = args[i] is string text ? ScrubText(text) : args[i];
+        return RaveAltsException.ApiError(ScrubText(message), ex.ErrorType, ex.HttpStatus,
             ex.TranslationKey, cleanArgs);
     }
 
-    private string ScrubApiKey(string? text)
+    private string ScrubText(string? text)
     {
         if (text == null)
             return "";
         string cleaned = _apiKey.Length == 0 ? text : text.Replace(_apiKey, "[redacted]");
+        if (IsSensitiveValue(cleaned) || cleaned.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
+            return "[redacted]";
+        cleaned = Regex.Replace(cleaned, @"(?:Bearer|MCToken)\s+\S+", "[redacted]", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", "[redacted]");
+        cleaned = Regex.Replace(cleaned, @"\bM\.C[^\s""',;}\]]+", "[redacted]");
         return cleaned.Length > 300 ? cleaned[..300] + "..." : cleaned;
     }
 
@@ -786,10 +808,10 @@ public sealed class RaveAltsClient : IDisposable
                 Array.Empty<RaveAltsAccount>());
         CheckBodyError(obj, 200);
         string status = ProviderHttp.OptString(obj, "status", "success") ?? "success";
-        string orderId = ProviderHttp.OptString(obj, "order_id",
-            ProviderHttp.OptString(obj, "orderId", "")) ?? "";
-        string accountType = ProviderHttp.OptString(obj, "account_type",
-            ProviderHttp.OptString(obj, "accountType", "")) ?? "";
+        string orderId = (ProviderHttp.OptString(obj, "order_id",
+            ProviderHttp.OptString(obj, "orderId", "")) ?? "").Trim();
+        string accountType = (ProviderHttp.OptString(obj, "account_type",
+            ProviderHttp.OptString(obj, "accountType", "")) ?? "").Trim();
         int amount = ProviderHttp.OptInt(obj, "amount", 0);
         double creditsRemoved = ProviderHttp.OptDouble(obj, "credits_removed", 0.0);
         double refunded = ProviderHttp.OptDouble(obj, "refunded", 0.0);
@@ -1038,6 +1060,10 @@ public sealed class RaveAltsClient : IDisposable
         string trimmed = text.Trim();
         if (trimmed.Length == 0)
             return false;
+        if (trimmed.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[7..].Trim();
+        else if (trimmed.StartsWith("MCToken ", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[8..].Trim();
         if (trimmed.Contains("__Host-MSAAUTHP", StringComparison.Ordinal)
             || trimmed.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
             return true;
@@ -1072,6 +1098,10 @@ public sealed class RaveAltsClient : IDisposable
         if (text == null)
             return "";
         string trimmed = text.Trim();
+        if (trimmed.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[7..].Trim();
+        else if (trimmed.StartsWith("MCToken ", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[8..].Trim();
         if (trimmed.Contains('\n') || trimmed.Contains('\t')
             || trimmed.Contains("__Host-MSAAUTH", StringComparison.Ordinal))
             return trimmed;
@@ -1339,11 +1369,12 @@ public sealed class RaveAltsClient : IDisposable
     {
         if (entries == null || entries.Count == 0)
             return null;
-        if (!string.IsNullOrEmpty(orderId))
+        string trimmedId = orderId?.Trim() ?? "";
+        if (trimmedId.Length > 0)
         {
             foreach (RaveAltsHistoryEntry entry in entries)
             {
-                if (orderId == entry.OrderId)
+                if (trimmedId == entry.OrderId)
                     return entry;
             }
             return null;

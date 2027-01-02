@@ -52,8 +52,12 @@ public sealed partial class MainWindow
         if (!_syncingAccounts && _settingsReady) FilterAccounts(ViewModel.SelectedAccount?.Id);
     }
 
-    private void SyncAccountSelection() =>
+    private void SyncAccountSelection()
+    {
         ViewModel.SetAccountSelection(AccountGrid.SelectedItems.Cast<AccountCardViewModel>());
+        if (!ReferenceEquals(SettingsAccountComboBox.SelectedItem, ViewModel.SelectedAccount))
+            SettingsAccountComboBox.SelectedItem = ViewModel.SelectedAccount;
+    }
 
     private void AccountGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -68,7 +72,9 @@ public sealed partial class MainWindow
         if (!_syncingAccounts && SettingsAccountComboBox.SelectedItem is AccountCardViewModel card
             && ViewModel.SelectedAccount != card)
         {
-            AccountSearch.Text = "";
+            _syncingAccounts = true;
+            try { AccountSearch.Text = ""; }
+            finally { _syncingAccounts = false; }
             FilterAccounts(card.Id);
         }
     }
@@ -111,12 +117,19 @@ public sealed partial class MainWindow
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         await RunBusyAsync(() =>
         {
-            int removed = _store.RemoveMany(selected.Select(c => c.Id));
-            ReloadAccounts();
-            ShowNotice("Saved accounts", $"Removed {removed} of {selected.Length} selected.", InfoBarSeverity.Success);
+            try
+            {
+                int removed = _store.RemoveMany(selected.Select(c => c.Id));
+                ReloadAccounts();
+                ShowNotice("Saved accounts", $"Removed {removed} of {selected.Length} selected.", InfoBarSeverity.Success);
+            }
+            catch (IOException ex)
+            {
+                ShowNotice("Unable to save accounts", ex.Message, InfoBarSeverity.Error);
+            }
             return Task.CompletedTask;
         });
     }
@@ -127,15 +140,18 @@ public sealed partial class MainWindow
     private async Task SignInWithMicrosoftAsync(StoredAccount? expected)
     {
         if (ViewModel.IsBusy || !MicrosoftSignIn.IsAvailable) return;
+        string warning = expected?.HasRefresh == true
+            ? "\n\nNote: signing in with Microsoft will replace this account's saved refresh token with a ~24h session token."
+            : "";
         var dialog = new ContentDialog
         {
             XamlRoot = RootLayout.XamlRoot,
             Title = expected == null ? "Sign in with Microsoft" : $"Sign in as {expected.Name}",
-            Content = "Choose your account in the browser. The Minecraft session will be saved in plaintext on this Windows account.",
+            Content = "Choose your account in the browser. The Minecraft session will be saved in plaintext on this Windows account." + warning,
             PrimaryButtonText = "Open browser",
             CloseButtonText = "Cancel"
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         await RunBusyAsync(async () =>
         {
             ShowNotice("Microsoft sign-in", "Complete sign-in in your browser. This request expires in three minutes.", InfoBarSeverity.Informational);
@@ -159,9 +175,16 @@ public sealed partial class MainWindow
                 ShowNotice("Different account", "The Minecraft UUID did not match the selected profile. Nothing was saved.", InfoBarSeverity.Warning);
                 return;
             }
-            var saved = _store.Upsert(profile, "microsoft");
-            ReloadAccounts(saved.Id);
-            ShowNotice("Signed in", $"Saved {profile.Name}. Select Use account to switch in Minecraft.", InfoBarSeverity.Success);
+            try
+            {
+                var saved = _store.Upsert(profile, "microsoft");
+                ReloadAccounts(saved.Id);
+                ShowNotice("Signed in", $"Saved {profile.Name}. Select Use account to switch in Minecraft.", InfoBarSeverity.Success);
+            }
+            catch (IOException ex)
+            {
+                ShowNotice("Unable to save account", ex.Message, InfoBarSeverity.Error);
+            }
         });
     }
 
@@ -171,36 +194,57 @@ public sealed partial class MainWindow
 
     private async void ImportProfiles_Click(object sender, RoutedEventArgs e)
     {
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add("*");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var files = await picker.PickMultipleFilesAsync();
-        if (files.Count > 0) await ImportProfilePathsAsync(files.Select(f => f.Path).ToArray());
+        if (ViewModel.IsBusy) return;
+        try
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var files = await picker.PickMultipleFilesAsync();
+            if (files.Count > 0 && !ViewModel.IsBusy)
+                await ImportProfilePathsAsync(files.Select(f => f.Path).ToArray());
+        }
+        catch (Exception ex)
+        {
+            Log($"Profile file picker failed: {ex.Message}");
+            ShowNotice("Unable to pick files", ex.Message, InfoBarSeverity.Warning);
+        }
     }
 
     private async void ImportProfileFolder_Click(object sender, RoutedEventArgs e)
     {
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var folder = await picker.PickSingleFolderAsync();
-        if (folder != null) await ImportProfilePathsAsync(new[] { folder.Path });
+        if (ViewModel.IsBusy) return;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null && !ViewModel.IsBusy)
+                await ImportProfilePathsAsync(new[] { folder.Path });
+        }
+        catch (Exception ex)
+        {
+            Log($"Profile folder picker failed: {ex.Message}");
+            ShowNotice("Unable to pick folder", ex.Message, InfoBarSeverity.Warning);
+        }
     }
 
     private async void PasteProfiles_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.IsBusy) return;
         var text = new TextBox { AcceptsReturn = true, MinHeight = 140, MaxHeight = 300,
             Header = "One offline name per line, CSV with name and UUID, or JSON", PlaceholderText = "One player per line" };
         var dialog = new ContentDialog { XamlRoot = RootLayout.XamlRoot, Title = "Paste profile list",
             Content = text, PrimaryButtonText = "Review", CloseButtonText = "Cancel" };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         await RunBusyAsync(async () =>
         {
             List<ProfileIdentity> entries;
             try { entries = ProfileImport.ReadText(text.Text); }
             catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or InvalidOperationException)
             {
-                ShowNotice("Invalid profile list", "Use offline names, name,uuid rows or a JSON array of profiles.", InfoBarSeverity.Error);
+                ShowNotice("Invalid profile list", "Use offline names, name,uuid rows or a JSON array/object of profiles.", InfoBarSeverity.Error);
                 return;
             }
             await ReviewProfilesAsync(entries, 0);
@@ -209,7 +253,16 @@ public sealed partial class MainWindow
 
     private Task ImportProfilePathsAsync(string[] paths) => RunBusyAsync(async () =>
     {
-        var batch = await Task.Run(() => ProfileImport.ReadBatch(paths, _lifetime.Token), _lifetime.Token);
+        (List<ProfileIdentity> Profiles, int Rejected) batch;
+        try
+        {
+            batch = await Task.Run(() => ProfileImport.ReadBatch(paths, _lifetime.Token), _lifetime.Token);
+        }
+        catch (InvalidDataException ex)
+        {
+            ShowNotice("Profile import failed", ex.Message, InfoBarSeverity.Error);
+            return;
+        }
         await ReviewProfilesAsync(batch.Profiles, batch.Rejected);
     });
 
@@ -236,11 +289,20 @@ public sealed partial class MainWindow
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        int added = _store.AddProfiles(profiles);
-        AccountSearch.Text = "";
-        ReloadAccounts();
-        ShowNotice("Profile import", $"Added {added}. Already present: {profiles.Count - added}. Skipped files: {rejected}.",
-            rejected == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        if (await TryShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+        try
+        {
+            int added = _store.AddProfiles(profiles);
+            _syncingAccounts = true;
+            try { AccountSearch.Text = ""; }
+            finally { _syncingAccounts = false; }
+            ReloadAccounts();
+            ShowNotice("Profile import", $"Added {added}. Already present: {profiles.Count - added}. Skipped files: {rejected}.",
+                rejected == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        }
+        catch (IOException ex)
+        {
+            ShowNotice("Unable to save profiles", ex.Message, InfoBarSeverity.Error);
+        }
     }
 }

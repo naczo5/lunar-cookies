@@ -240,9 +240,9 @@ sent to `localts.store` or `ravealts.com` when you use provider features.
   deferred deliveries remain available from **Import (N)**.
 
 Localts and RaveAlts API keys are stored in `%AppData%\LunarCookies\settings.json`
-in plaintext like the saved account credentials; treat that file as sensitive.
-RaveAlts errors never include the raw API key, and logs/status messages avoid
-posting cookies or tokens.
+encrypted for the current Windows user with DPAPI (`dpapi:v1:`); still treat that
+file as sensitive. Provider errors scrub raw API keys and credentials, and
+logs/status messages avoid posting cookies or tokens.
 
 ## Cracked accounts
 
@@ -283,9 +283,9 @@ Accounts remain compatible with earlier releases and are stored at
 `%AppData%\LunarCookies\accounts.json`. Tokens are currently stored in
 plaintext, so treat this file as a secret.
 
-Preferences are stored at `%AppData%\LunarCookies\settings.json`, including any
-configured Localts or RaveAlts API keys in plaintext. Saved servers are stored
-at `%AppData%\LunarCookies\servers.json`.
+Preferences are stored at `%AppData%\LunarCookies\settings.json`, with configured
+Localts and RaveAlts API keys encrypted using Windows DPAPI (`CurrentUser`). Saved
+servers are stored at `%AppData%\LunarCookies\servers.json`.
 
 If **Populate Lunar account manager** is enabled, Lunar Cookies writes the
 current Microsoft session into `%USERPROFILE%\.lunarclient\settings\game\accounts.json`

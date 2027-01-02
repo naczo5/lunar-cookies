@@ -6,9 +6,10 @@
 
 [English](README.md) | 简体中文
 
-一个便携式 WinUI 3 账号切换器，适用于多种 Minecraft Java 客户端。支持
-Localts 刷新令牌（`M.C…`）以及 Netscape 或 cookie 请求头格式的 Microsoft
-会话 cookie。
+一个便携式 WinUI 3 账号切换器，适用于多种 Minecraft Java 客户端。支持离线
+档案、档案列表、可选的 Microsoft 浏览器登录、Localts 刷新令牌（`M.C…`）、
+Minecraft 访问令牌（JWT）以及 Netscape 或 cookie 请求头格式的 Microsoft 会话
+cookie。
 
 ## 展示
 
@@ -40,8 +41,9 @@ Localts 刷新令牌（`M.C…`）以及 Netscape 或 cookie 请求头格式的 
 
 ## 界面
 
-- **Accounts（账号）** 以三列卡片网格显示已保存的账号。选择一张卡片，然后
-  使用底部工具栏切换账号、恢复 Minecraft 启动时使用的账号，或删除已保存的凭据。
+- **Accounts（账号）** 以三列卡片网格显示已保存的账号，支持按名称/UUID/来源
+  搜索以及多选（Ctrl / Shift / **Select all**）。选择一张卡片可使用底部工具栏切换
+  账号或恢复 Minecraft 启动时使用的账号，多选后可经确认批量删除已保存的凭据。
 - **Account Settings（账号设置）** 提供所选账号的皮肤更换器与昵称修改功能。
   可上传自定义 PNG 皮肤（经典 Classic 或纤细 Slim 模型）或重置为默认皮肤，并通过
   Mojang 官方 API 更新游戏内名称（或为离线/盗版账号进行本地更名与 UUID 重新推导）。
@@ -72,7 +74,7 @@ Localts 刷新令牌（`M.C…`）以及 Netscape 或 cookie 请求头格式的 
 前置条件：
 
 - .NET 8 SDK
-- 首次还原 Microsoft Windows App SDK 2.3.1 时需要互联网访问
+- 首次还原 Microsoft Windows App SDK 2.3.1 与 MSAL.NET（`Microsoft.Identity.Client`）时需要互联网访问
 - 用于 `switcher.dll` 的 MinGW-w64 `g++`
 - 用于注入式会话辅助模块的 JDK 8+（`javac`）
 
@@ -139,8 +141,8 @@ Actions 中设置同名仓库变量。使用本应用的公开客户端 ID，桌
 进程。**Account Settings** 可查看所选账号当前是否允许改名。
 
 在 **Import** 下选择多个档案文件、文件夹或粘贴档案列表，确认后保存。支持每行一个
-离线用户名的 TXT、每行 `name,uuid` 的 CSV、JSON 数组及现代 CookieIAS 的
-`accounts_v1.do_not_send_to_anyone` 或 `.ias` 文件。也可以直接拖放文件夹。
+离线用户名的 TXT、每行 `name,uuid` 的 CSV、JSON 数组或单对象/`accounts`/`profiles`
+包装对象，以及现代 CookieIAS 的 `accounts_v1.do_not_send_to_anyone` 或 `.ias` 文件。也可以直接拖放文件夹。
 只导入用户名和 UUID，跳过已有档案，不会复制凭据或改写原文件。Microsoft 档案
 需要在浏览器中登录并验证 UUID。不支持浏览器登录的版本会保留档案，但无法切换到该账号。文件夹导入不递归，每批最多 500 个文件、10,000
 个档案，每个文件最多 8 MiB。格式错误的文件会被整体跳过。
@@ -185,9 +187,9 @@ Actions 中设置同名仓库变量。使用本应用的公开客户端 ID，桌
   cookie/文件以及 raw；发放的 cookie/令牌会逐个导入账号列表并显示结果，
   延迟发放的账号仍可通过 **Import (N)** 导入。
 
-Localts 和 RaveAlts API 密钥与已保存账号凭据一样以明文存储在
-`%AppData%\LunarCookies\settings.json` 中，请将该文件视为机密。RaveAlts 错误
-不会包含原始 API 密钥，日志和状态信息也不会泄露 cookie 或令牌。
+Localts 和 RaveAlts API 密钥存储在 `%AppData%\LunarCookies\settings.json` 中，
+在 Windows 上通过当前用户 DPAPI（`dpapi:v1:`）加密保存，但仍请将该文件视为机密。
+服务商错误会脱敏原始 API 密钥与凭据，日志和状态信息也不会泄露 cookie 或令牌。
 
 ## 离线（Cracked）账号
 
@@ -223,8 +225,8 @@ UUID 按 Minecraft 的标准离线约定生成——对 `"OfflinePlayer:" + name
 账号与早期版本保持兼容，存储在 `%AppData%\LunarCookies\accounts.json`。令牌
 当前以明文存储，请将该文件视为机密。
 
-偏好设置存储在 `%AppData%\LunarCookies\settings.json`，其中配置的 Localts 或
-RaveAlts API 密钥也以明文保存。已保存的服务器存储在
+偏好设置存储在 `%AppData%\LunarCookies\settings.json`，其中配置的 Localts 与
+RaveAlts API 密钥在 Windows 上使用当前用户 DPAPI 加密保存。已保存的服务器存储在
 `%AppData%\LunarCookies\servers.json`。
 
 如果启用了 **Populate Lunar account manager**，Lunar Cookies 会使用 Lunar

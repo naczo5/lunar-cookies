@@ -21,13 +21,17 @@ public sealed class AppSettingsStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private const string LocaltsKeyPurpose = "AppSettings.LocaltsApiKey";
+    private const string RaveAltsKeyPurpose = "AppSettings.RaveAltsApiKey";
+
     private readonly string _path;
 
-    public AppSettingsStore()
+    public AppSettingsStore() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "LunarCookies")) {}
+
+    internal AppSettingsStore(string dir)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "LunarCookies");
         Directory.CreateDirectory(dir);
         _path = Path.Combine(dir, "settings.json");
     }
@@ -37,8 +41,13 @@ public sealed class AppSettingsStore
         try
         {
             if (File.Exists(_path))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_path), JsonOptions)
-                       ?? new AppSettings();
+            {
+                var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_path), JsonOptions)
+                             ?? new AppSettings();
+                loaded.LocaltsApiKey = SecretProtection.Unprotect(loaded.LocaltsApiKey, LocaltsKeyPurpose);
+                loaded.RaveAltsApiKey = SecretProtection.Unprotect(loaded.RaveAltsApiKey, RaveAltsKeyPurpose);
+                return loaded;
+            }
         }
         catch
         {
@@ -49,7 +58,28 @@ public sealed class AppSettingsStore
 
     public void Save(AppSettings settings)
     {
-        string json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(_path, json);
+        var persisted = new AppSettings
+        {
+            MinimizeToTray = settings.MinimizeToTray,
+            ExitWhenMinecraftCloses = settings.ExitWhenMinecraftCloses,
+            PopulateLunarAccountManager = settings.PopulateLunarAccountManager,
+            AutoUnlockCosmetics = settings.AutoUnlockCosmetics,
+            LocaltsApiKey = SecretProtection.Protect(settings.LocaltsApiKey, LocaltsKeyPurpose),
+            RaveAltsApiKey = SecretProtection.Protect(settings.RaveAltsApiKey, RaveAltsKeyPurpose)
+        };
+        string json = JsonSerializer.Serialize(persisted, JsonOptions);
+        string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, json);
+            File.Move(temp, _path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); } catch { }
+            }
+        }
     }
 }
